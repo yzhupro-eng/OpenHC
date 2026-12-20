@@ -114,6 +114,24 @@ class WifiDirectGroupOwner(
     /** 安卓 6～9 上本次指定过直连信道，拆组后要设回不限制。 */
     private var pinned = false
 
+    /** 上次请求系统打开车机 WiFi 的时间（只在能自己打开 WiFi 的系统版本上重试）。 */
+    private var wifiEnableAskedAt = 0L
+
+    /** 请求系统打开 WiFi 已经成功（WiFi 还在启动，别重复请求）。 */
+    private var wifiEnableGranted = false
+
+    /** 试打开 WiFi 时看到的热点网卡（多半是车机自带热点）；没有是 null。 */
+    private var apWhileEnabling: String? = null
+
+    /** 试打开 WiFi 时系统拒绝的原因，用来报给车主。 */
+    private var wifiEnableProblem: String? = null
+
+    /** 已经记过“热点占着 WiFi”的日志；重试时不重复打。 */
+    private var apConflictLogged = false
+
+    /** 已经记过“请求打开 WiFi 被拒绝”的日志。 */
+    private var enableRefusalLogged = false
+
     /** 安卓 6～9：等系统回话的那次「指定信道」的序号；系统的直连没开时不回话，到点按没建成报。 */
     private var pinRequest = 0
     private var cellular: ConnectivityManager.NetworkCallback? = null
@@ -144,22 +162,49 @@ class WifiDirectGroupOwner(
         } ?: return fail("连不上系统的 WiFi 直连服务")
         manager = m
         channel = ch
-        deadline = now() + WIFI_ON_WAIT_MS
+        deadline = now() + wifiWaitMillis()
         waitWifiOn()
     }
 
     /**
      * 建组要车机 WiFi 开着。这台车开过本地热点后 WiFi 会被关掉、停热点一两秒后才回来，所以关着时先等一会儿；
-     * 到点还关着就明说，不让每个频率挨个被拒。
+     * 安卓 9 及以下应用能直接打开 WiFi（和「退出后恢复车机 WiFi」一样），每秒试一次，热点关掉后能自己打开；
+     * 安卓 10 起应用打不开，等一会儿还关着就明说，不让每个频率挨个被拒。
+     * 车机自带热点开着时系统不让应用打开 WiFi（安卓 9 的设定），这时明确说是热点占着，不报成“WiFi 关着”。
      */
     private fun waitWifiOn() {
         if (stopped || stage != Stage.IDLE) return
         val on = wifiEnabled()
-        if (!on && now() < deadline) {
-            handler.postDelayed({ waitWifiOn() }, POLL_MS)
-            return
+        if (!on) {
+            val now = now()
+            if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P && !wifiEnableGranted &&
+                (wifiEnableAskedAt == 0L || now - wifiEnableAskedAt >= WIFI_ENABLE_RETRY_MS)
+            ) {
+                wifiEnableAskedAt = now
+                val blocker = activeApInterface()
+                apWhileEnabling = blocker
+                if (blocker != null) {
+                    if (!apConflictLogged) {
+                        apConflictLogged = true
+                        log("有热点接口 $blocker 正开着：热点开着时系统不让应用打开 WiFi，等它关掉再试")
+                    }
+                }
+                if (requestEnableWifi()) {
+                    wifiEnableGranted = true
+                    wifiEnableProblem = null
+                    deadline = now + WIFI_ENABLE_WAIT_MS
+                    log("车机 WiFi 关着，已请系统打开 WiFi，等它开起来")
+                } else if (!enableRefusalLogged) {
+                    enableRefusalLogged = true
+                    log("请求系统打开 WiFi 没成功${wifiEnableProblem?.let { "：$it" } ?: ""}")
+                }
+            }
+            if (now < deadline) {
+                handler.postDelayed({ waitWifiOn() }, POLL_MS)
+                return
+            }
+            return fail(wifiNotOnReason())
         }
-        if (!on) return fail("车机 WiFi 关着，建不了直连组（等了 ${WIFI_ON_WAIT_MS / 1000} 秒也没开）")
         val station = stationFrequency()
         plan = if (legacy) DirectGroupRules.pinnedPlan(station, fiveGhzSupported()) else DirectGroupRules.plan(station)
         log(
@@ -563,16 +608,60 @@ class WifiDirectGroupOwner(
     }
 
     private fun fiveGhzSupported(): Boolean = try {
-        (app.getSystemService(Context.WIFI_SERVICE) as? WifiManager)?.is5GHzBandSupported == true
+        wifiManager()?.is5GHzBandSupported == true
     } catch (e: RuntimeException) {
         false
     }
 
     private fun wifiEnabled(): Boolean = try {
-        (app.getSystemService(Context.WIFI_SERVICE) as? WifiManager)?.isWifiEnabled == true
+        wifiManager()?.isWifiEnabled == true
     } catch (e: RuntimeException) {
         false
     }
+
+    /** 安卓 9 及以下应用能直接打开 WiFi；安卓 10 起这个调用无效（返回 false 或什么也不做）。 */
+    private fun requestEnableWifi(): Boolean {
+        if (Build.VERSION.SDK_INT > Build.VERSION_CODES.P) return false
+        return try {
+            @Suppress("DEPRECATION")
+            val ok = wifiManager()?.setWifiEnabled(true) == true
+            if (!ok) wifiEnableProblem = "系统拒绝了打开 WiFi 的请求"
+            ok
+        } catch (e: RuntimeException) {
+            wifiEnableProblem = describe(e)
+            false
+        }
+    }
+
+    /** 正开着、带 IPv4 地址的热点网卡（安卓的热点网卡一般叫 ap0 / softap0）；没有是 null。 */
+    private fun activeApInterface(): String? = InterfaceAddresses.ipv4Snapshot().keys.firstOrNull {
+        val name = it.lowercase()
+        name.startsWith("ap") || name.startsWith("softap")
+    }
+
+    /** WiFi 没能打开时给车主的原因。热点占着时要说清是热点，不能让车主反复去“打开 WiFi”。 */
+    private fun wifiNotOnReason(): String {
+        val waited = wifiWaitMillis() / 1000
+        val blocker = apWhileEnabling
+        return when {
+            blocker != null ->
+                "车机自带热点（网卡 $blocker）正开着，热点和 WiFi 不能同时用；请先在车机设置里关掉车机热点，" +
+                    "再连 5 GHz 直连（「车机开热点」只能用 2.4 GHz）"
+            Build.VERSION.SDK_INT > Build.VERSION_CODES.P ->
+                "车机 WiFi 关着，建不了直连组（等了 $waited 秒也没开）；这个系统版本应用打不开车机 WiFi，请先在车机设置里打开 WiFi"
+            wifiEnableGranted ->
+                "车机 WiFi 还在打开中，等了 $waited 秒也没开；请确认车机 WiFi 开关可用，或先在车机设置里打开 WiFi"
+            wifiEnableProblem != null ->
+                "车机 WiFi 关着，应用没能打开它（$wifiEnableProblem）；请先在车机设置里打开 WiFi 再试"
+            else -> "车机 WiFi 关着，建不了直连组（等了 $waited 秒也没开），请先在车机设置里打开 WiFi 再试"
+        }
+    }
+
+    private fun wifiManager(): WifiManager? = app.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+
+    /** 等 WiFi 打开的上限：能自动打开时多等一会儿。 */
+    private fun wifiWaitMillis(): Long =
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) WIFI_ENABLE_WAIT_MS else WIFI_ON_WAIT_MS
 
     /** 车机作为终端正连着的 WiFi 的频率，没连为 0。 */
     @Suppress("DEPRECATION")
@@ -621,6 +710,12 @@ class WifiDirectGroupOwner(
 
         /** 车机 WiFi 关着时等它开的上限（停本地热点后一两秒才回来）。 */
         const val WIFI_ON_WAIT_MS = 3_000L
+
+        /** 安卓 9 及以下请求系统打开 WiFi 后多等的上限。 */
+        const val WIFI_ENABLE_WAIT_MS = 8_000L
+
+        /** 安卓 9 及以下重试打开 WiFi 的间隔：热点关掉后不用等下一次连接。 */
+        const val WIFI_ENABLE_RETRY_MS = 1_000L
 
         /** 拆残留组后等它真的没了的上限。 */
         const val CLEAR_WAIT_MS = 3_000L

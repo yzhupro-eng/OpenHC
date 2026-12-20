@@ -175,7 +175,7 @@ internal fun QuickConnectSetting(state: WirelessSettingsState) {
     )
 }
 
-/** 无线方式（默认车机开热点）：「5 GHz 直连」是试验功能；系统不支持时不显示这一行。 */
+/** 无线方式（默认 5 GHz 直连，优先 5 GHz）：系统不支持时不显示这一行。 */
 @Composable
 internal fun WirelessModeSetting(state: WirelessSettingsState) {
     if (!WirelessPreferences.wifiDirectSupported) return

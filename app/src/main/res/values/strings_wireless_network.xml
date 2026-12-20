@@ -17,8 +17,8 @@
     <string name="settings_car_hotspot_band">车机热点频段</string>
     <string name="settings_car_hotspot_band_hint">按车机热点设置里选的频段填。不知道就先选 5 GHz，连不上再换 2.4 GHz。</string>
     <string name="settings_car_hotspot_missing">热点名和密码都要填。</string>
-    <string name="settings_wireless_mode_hint">车机开热点：手机连车机开的热点，车机原来连的 WiFi 会断开。5 GHz 直连：车机和手机直接连，车机原来的 WiFi 不用断开。车机自带热点：用车机系统设置里开的热点。下次无线连接生效。</string>
-    <string name="settings_wireless_mode_direct_note">车机 WiFi 要开着，连不连网络都行。连不上就换回「车机开热点」。</string>
+    <string name="settings_wireless_mode_hint">默认用 5 GHz 直连（优先 5 GHz）。车机开热点：手机连车机开的热点，一般只能 2.4 GHz，车机原来连的 WiFi 会断开。车机自带热点：用车机系统设置里开的热点。下次无线连接生效。</string>
+    <string name="settings_wireless_mode_direct_note">车机 WiFi 要开着，连不连网络都行；安卓 9 及以下关着时 OpenHC 会自动打开。连不上就换其他方式。</string>
 
     <!-- 首页无线卡片 -->
     <string name="wireless_network_line">方式：车机开热点（车机原来连的 WiFi 会断开）</string>
@@ -42,7 +42,7 @@
     <string name="wireless_hint_waiting_join_direct">等手机加入车机的 WiFi 直连组…（手机开着热点的话会被关掉）</string>
     <string name="wireless_end_step_hotspot">车机开热点失败（%1$s）。安卓 8～12 的车机要打开系统定位开关；车机设置里的个人热点开着时，先关掉它，或者在设置里把「无线方式」改成「车机自带热点」。不需要车机有流量。</string>
     <string name="wireless_end_step_join_hotspot">手机没能连上车机热点（%1$s）。可以重新开始再试一次。</string>
-    <string name="wireless_end_step_direct">车机建 WiFi 直连组失败（%1$s）。先确认车机 WiFi 开着；还不行就在设置里把「无线方式」改回「车机开热点」。</string>
+    <string name="wireless_end_step_direct">车机建 WiFi 直连组失败（%1$s）。如果车机自带热点开着，先在车机设置里关掉它；还不行就在设置里把「无线方式」改成其他方式试试。</string>
     <string name="wireless_end_step_join_direct">手机没能加入车机的 WiFi 直连组（%1$s）。可以重新开始再试一次；总是不行就在设置里把「无线方式」改回「车机开热点」。</string>
 
     <!-- 退出后恢复车机 WiFi：应用打不开 WiFi 时的提示 -->

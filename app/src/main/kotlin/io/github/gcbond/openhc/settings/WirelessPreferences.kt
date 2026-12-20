@@ -57,11 +57,13 @@ class WirelessPreferences(context: Context) {
         set(value) = prefs.edit { putBoolean(KEY_QUICK_CONNECT, value) }
 
     /**
-     * 无线方式选「WiFi 直连」（默认关，即车机开热点；试验）：手机认证通过后车机建 WiFi 直连组让手机加入、不开本地热点，
-     * 优先 5 GHz。下一次无线连接生效（见 [usesWifiDirect]）。
+     * 无线方式选「WiFi 直连」（默认开，即 5 GHz 直连）：手机认证通过后车机建 WiFi 直连组让手机加入、不开本地热点，
+     * 优先 5 GHz。开本地热点（安卓 8～10 的系统接口不能指定频段）在这类车机上通常只能 2.4 GHz，
+     * 所以默认不走热点；特意选「车机开热点」时存 false，不会被默认值覆盖。
+     * 下一次无线连接生效（见 [usesWifiDirect]）。
      */
     var wifiDirect: Boolean
-        get() = prefs.getBoolean(KEY_WIFI_DIRECT, false)
+        get() = prefs.getBoolean(KEY_WIFI_DIRECT, true)
         set(value) = prefs.edit { putBoolean(KEY_WIFI_DIRECT, value) }
 
     /** 下一次无线连接真的走 WiFi 直连：选了直连（没选车机自带热点），而且系统支持（[wifiDirectSupported]）。 */
