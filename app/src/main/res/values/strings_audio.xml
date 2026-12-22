@@ -4,6 +4,9 @@
     <string name="settings_audio">声音（实验）</string>
     <string name="settings_audio_enabled">把手机的声音放到车机上</string>
     <string name="settings_audio_hint">手机的音乐、导航播报用车机放，导航和音乐分开走两个声道；车机别的应用出声时，手机这边会暂停或压低。试验功能：车机放不出声时手机也不响，关掉就回到手机自己出声。下次连接生效。</string>
+    <string name="settings_audio_media_low_latency">投屏音乐低延迟（实验）</string>
+    <string name="settings_audio_media_low_latency_summary">默认关；打开后音乐缓冲更薄、申请低延迟输出，可能断音</string>
+    <string name="settings_audio_media_low_latency_hint">只影响投屏里的音乐。开：起播 150ms、音轨缓冲 80ms，并申请低延迟输出；预计能把音乐的软件缓冲压下来，但无线抖动下更容易欠载断音。关：沿用当前稳定的 250/150ms 配置。导航、通话、提示音不受影响。下次连接生效，建议和关闭状态各跑一轮对比日志。</string>
     <string name="settings_audio_probe_services">服务声明探测（排查通话）</string>
     <string name="settings_audio_probe_services_summary">额外声明几个没用的服务类型号，看手机为通话音频触发哪一个</string>
     <string name="settings_audio_probe_services_hint">只在排查「通话声音传不到车机」时打开。打开后向手机多声明 1、3、5、6、9 号服务，通话时看日志里有没有 ServiceID: probeN 的 SET_PARAMETER，就知道通话扬声器该用几号。平时关掉。下次连接生效。</string>

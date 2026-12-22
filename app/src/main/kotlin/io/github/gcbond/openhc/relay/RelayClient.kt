@@ -1,6 +1,7 @@
 package io.github.gcbond.openhc.relay
 
 import io.github.gcbond.openhc.core.hisight.HiSightInput
+import io.github.gcbond.openhc.platform.media.TouchLatencyProbe
 import java.io.DataInputStream
 import java.io.OutputStream
 import java.net.Socket
@@ -122,6 +123,7 @@ class RelayClient(
             log("发输入但中转连接不在")
             return
         }
+        if (input is HiSightInput.Touch) TouchLatencyProbe.onTouch()
         val payload = RelayProtocol.encodeInput(input) // 纯计算，主线程可做
         if (!outQueue.offer(RelayProtocol.TYPE_INPUT to payload)) log("输入队列满，丢弃一帧输入")
     }

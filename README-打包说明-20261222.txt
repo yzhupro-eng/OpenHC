@@ -1,0 +1,17 @@
+OpenHC-linke 打包说明（2026-12-22）
+
+这个压缩包是 /root/workspace/OpenHC-linke 的源码快照，包含当前未提交改动和 .git。
+构建缓存（build/、.gradle/、.kotlin/ 等）已排除，不是可运行二进制快照。
+
+当前基线：421（eea5903）已推送；423–431 的改动尚未提交。
+最新测试 APK：_release/OpenHC-0.3.21-android6-eas-native-source.apk
+相关说明：_notes/OpenHC-431-原生EAS媒体源-测试说明.md
+
+在电脑上：
+1. 需要 JDK 17 和 Android SDK；按电脑环境修改 local.properties 的 sdk.dir / openhc.identity.dir。
+2. 签名文件 signing.properties 不在包内，构建 release 时需要从原环境单独提供。
+3. 构建命令：OPENHC_SIGNING=<signing.properties> ANDROID_HOME=<sdk> ./gradlew --no-daemon :app:assembleRelease
+4. 最新 EAS 相关结构：app/src/main/java/com/ecarx/ 与 app/src/main/java/ecarx/xsf/ 是车机 EAS SDK 接口源码，来源说明见 app/src/main/java/com/ecarx/EAS_SDK_PROVENANCE.md。
+5. 原始诊断日志、设备签名密钥、车机凭据没有放进这个项目包。
+
+工作区原有 .git 保留，可以查看 git status / git diff，把电脑上的改动合回来。

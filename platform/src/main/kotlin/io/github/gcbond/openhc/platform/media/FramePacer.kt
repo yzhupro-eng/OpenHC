@@ -21,7 +21,9 @@ import kotlin.math.abs
  *   定时器晚一点、合成器取帧早晚一点都不要紧；
  * - 要晚两拍以上才轮得到：不再往后排，顶替最后排上、还扣着的那一帧（那一帧不再显示）。
  *
- * 所以每帧最多比立即送显晚一个刷新周期，同一时刻最多扣着两帧（前一帧刚要送、这一帧排在下一拍）。
+ * 所以普通模式每帧最多比立即送显晚一个刷新周期，同一时刻最多扣着 [maxQueued] 帧（默认两帧：前一帧刚要送、
+ * 这一帧排在下一拍；低延迟策略可以把上限降到 1 帧）。顺滑+ 允许更深的队列（最多 6 帧）并跳过“晚两拍就顶替”
+ * 的限制，用额外延迟换抗抖动；该模式由调用方开启，普通模式行为不变。
  * 帧率等于刷新率、每帧到达时刻的抖动幅度（最早和最晚之差）不到一个周期时，一帧都不用顶替；发帧均匀时一帧都不顺延。
  * 代价：顺延过一次之后，显示就跟着晚到的那一拍走，之后按时到的帧都晚一拍（晚到的帧不晚），直到手机停发一阵、
  * 或者手机出帧比屏幕刷新慢、自然空出一拍，才回到早的那一拍。要回得更早，只能再丢一帧或者让画面停一拍，
@@ -31,7 +33,14 @@ import kotlin.math.abs
  * 用法：要上屏的帧先 [onFrame]；扣下的帧按 [nextReleaseAtNs] 定时，到点调 [onHeadDue] 后送掉队首那一帧；
  * 每次送出一帧之后，`shown*` 字段描述那一帧，给统计用。
  */
-internal class FramePacer {
+internal class FramePacer(
+    private val maxQueued: Int = 2,
+    private val dropLate: Boolean = true,
+) {
+
+    init {
+        require(maxQueued in 1..MAX_QUEUED) { "最多扣住的帧数只能是 1～$MAX_QUEUED：$maxQueued" }
+    }
 
     /** 最后分到的那一拍（不管送没送出去）；没有为 [NONE]。 */
     private var lastSlotNs = NONE
@@ -73,6 +82,7 @@ internal class FramePacer {
      * - [SHOW_NOW]：马上送；
      * - [HOLD]：扣下，排在队尾；
      * - [REPLACE]：顶替队尾那一帧（调用方把那一帧还给解码器、不显示），这一帧接替它的位置和送出时刻；
+     *   队列满了，或者普通模式下这一帧要晚两拍以上；
      * - [NO_GRID]：没有可用的刷新网格，马上送（扣着的帧调用方先送掉），不计节拍统计。
      *
      * [paced] 为 false 时总是 [SHOW_NOW]，只做统计；调用方要先把扣着的帧送掉。到点的队首也要先送掉再调用。
@@ -96,7 +106,7 @@ internal class FramePacer {
         }
         // 分到的那一拍：最早能赶上的，和上一帧那一拍的下一拍，取较晚的。
         val slot = if (earliest - last >= period / 2) earliest else latchAtOrAfter(grid, deadlineNs, last + period / 2)
-        if (slot - earliest >= period + period / 2 || queued == MAX_QUEUED) {
+        if (queued == maxQueued || (dropLate && slot - earliest >= period + period / 2)) {
             if (queued > 0) {
                 // 要晚两拍以上（或者已经扣满）：顶替队尾，接替它的那一拍和送出时刻。
                 val tail = queued - 1
@@ -176,7 +186,8 @@ internal class FramePacer {
         const val NO_GRID = 3
 
         /** 同一时刻最多扣着几帧：每帧最多晚一拍，所以排着的帧最多占两拍。 */
-        const val MAX_QUEUED = 2
+        /** 队列容量上限；普通模式默认只用 2 帧。 */
+        const val MAX_QUEUED = 8
 
         const val NONE = Long.MIN_VALUE
 

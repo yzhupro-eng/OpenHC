@@ -414,6 +414,29 @@ class SocketRunnerTest {
         assertTrue(runner.isTerminated)
     }
 
+    @Test
+    fun priorityTaskOvertakesQueuedNormalTasksWithoutReorderingThem() {
+        val runner = runner(ScriptedSession())
+        val blocked = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val done = CountDownLatch(3)
+        val order = Collections.synchronizedList(ArrayList<String>())
+        runner.submit {
+            blocked.countDown()
+            assertTrue(release.await(5, TimeUnit.SECONDS))
+            order += "blocked"
+            done.countDown()
+            emptyList()
+        }
+        assertTrue(blocked.await(5, TimeUnit.SECONDS))
+        runner.submit { order += "normal-a"; done.countDown(); emptyList() }
+        runner.submitPriority { order += "priority"; done.countDown(); emptyList() }
+        runner.submit { order += "normal-b"; done.countDown(); emptyList() }
+        release.countDown()
+        assertTrue(done.await(5, TimeUnit.SECONDS))
+        assertEquals(listOf("blocked", "priority", "normal-a", "normal-b"), order.toList())
+    }
+
     private companion object {
         val COUNTER = AtomicInteger()
     }

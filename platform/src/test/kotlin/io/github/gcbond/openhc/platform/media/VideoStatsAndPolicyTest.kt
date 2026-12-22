@@ -201,7 +201,15 @@ class VideoStatsAndPolicyTest {
         assertEquals(2, VendorLowLatency.keys("OMX.hisi.video.decoder.avc", true).size)
         assertEquals(listOf("vendor.rtc-ext-dec-low-latency.enable" to 1), VendorLowLatency.keys("c2.exynos.h264.decoder", true))
         assertEquals(listOf("vendor.low-latency.enable" to 1), VendorLowLatency.keys("OMX.amlogic.avc.decoder.awesome", true))
-        assertEquals(emptyList(), VendorLowLatency.keys("OMX.MTK.VIDEO.DECODER.AVC", true))
+        assertEquals(
+            listOf(
+                "vdec-lowlatency" to 1,
+                "vendor.mtk.vdec.low-latency.mode" to 1,
+                "vendor.mtk.vdec.low-latency.mode.value" to 1,
+            ),
+            VendorLowLatency.keys("OMX.MTK.VIDEO.DECODER.AVC", true),
+        )
+        assertEquals(3, VendorLowLatency.keys("c2.mtk.avc.decoder", true).size)
         assertEquals(emptyList(), VendorLowLatency.keys("c2.android.avc.decoder", true))
     }
 }

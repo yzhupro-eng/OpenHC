@@ -54,6 +54,7 @@ internal fun AudioSettingsSection() {
     val prefs = remember(context) { AudioPreferences(context) }
     var enabled by remember { mutableStateOf(prefs.enabled) }
     var delay by remember { mutableIntStateOf(prefs.delayMillis) }
+    var mediaLowLatency by remember { mutableStateOf(prefs.mediaLowLatency) }
     var navigationStream by remember { mutableIntStateOf(prefs.navigationStream) }
     var mediaStream by remember { mutableIntStateOf(prefs.mediaStream) }
     var fallbacks by remember { mutableStateOf(prefs.pcmFallbacks().records.filter { it.useAac }) }
@@ -67,6 +68,15 @@ internal fun AudioSettingsSection() {
         ) {
             enabled = it
             prefs.enabled = it
+        }
+        SwitchRow(
+            title = stringResource(R.string.settings_audio_media_low_latency),
+            summary = stringResource(R.string.settings_audio_media_low_latency_summary),
+            checked = mediaLowLatency,
+            description = stringResource(R.string.settings_audio_media_low_latency_hint),
+        ) {
+            mediaLowLatency = it
+            prefs.mediaLowLatency = it
         }
         val delays = AudioPreferences.DELAY_CHOICES
         ChoiceRow(

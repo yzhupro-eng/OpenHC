@@ -12,6 +12,8 @@ import io.github.gcbond.openhc.R
 import io.github.gcbond.openhc.connection.DisplayPlan
 import io.github.gcbond.openhc.connection.ScreenSpec
 import io.github.gcbond.openhc.settings.AppSettings
+import io.github.gcbond.openhc.settings.VideoLatencyMode
+import io.github.gcbond.openhc.settings.VideoPreferences
 
 /**
  * 设置页「画面」一组：帧率、界面大小、清晰度、全屏显示。分辨率不给选，一律按屏幕实际尺寸。改动在下次连接时生效。
@@ -21,9 +23,43 @@ import io.github.gcbond.openhc.settings.AppSettings
 internal fun PictureSettingsSection(settings: AppSettings, screen: ScreenSpec) {
     SettingsGroup(stringResource(R.string.settings_group_picture)) {
         FpsSetting(settings, screen)
+        LatencySetting()
         UiScaleSetting(settings)
         ClaritySettingsSection()
         FullScreenSetting(settings)
+    }
+}
+
+/** 上屏策略：流畅优先、低延迟（最多扣 1 帧）、最低延迟（立即上屏）。 */
+@Composable
+internal fun LatencySetting() {
+    val context = LocalContext.current
+    val prefs = remember(context) { VideoPreferences(context) }
+    var mode by remember { mutableStateOf(prefs.latencyMode) }
+    val values = listOf(
+        VideoLatencyMode.SMOOTH,
+        VideoLatencyMode.SMOOTH_PLUS,
+        VideoLatencyMode.LOW_LATENCY,
+        VideoLatencyMode.MINIMUM_LATENCY,
+        VideoLatencyMode.SOURCE_PACING,
+    )
+    ChoiceRow(
+        title = stringResource(R.string.settings_latency_mode),
+        summary = stringResource(R.string.settings_latency_mode_summary),
+        options = values.map {
+            when (it) {
+                VideoLatencyMode.SMOOTH -> stringResource(R.string.settings_latency_mode_smooth)
+                VideoLatencyMode.SMOOTH_PLUS -> stringResource(R.string.settings_latency_mode_smooth_plus)
+                VideoLatencyMode.LOW_LATENCY -> stringResource(R.string.settings_latency_mode_low)
+                VideoLatencyMode.MINIMUM_LATENCY -> stringResource(R.string.settings_latency_mode_minimum)
+                VideoLatencyMode.SOURCE_PACING -> stringResource(R.string.settings_latency_mode_source)
+            }
+        },
+        selected = values.indexOf(mode),
+        description = stringResource(R.string.settings_latency_mode_hint),
+    ) { index ->
+        mode = values[index]
+        prefs.latencyMode = values[index]
     }
 }
 

@@ -22,6 +22,7 @@ import io.github.gcbond.openhc.core.nearby.NearbySession
 import io.github.gcbond.openhc.core.session.EndReason
 import io.github.gcbond.openhc.core.session.ReceiverConfig
 import io.github.gcbond.openhc.core.session.ReceiverSession
+import io.github.gcbond.openhc.core.session.SessionChannel
 import io.github.gcbond.openhc.core.session.SessionEvent
 import io.github.gcbond.openhc.core.session.SessionOutput
 import io.github.gcbond.openhc.core.session.SocketRunner
@@ -35,6 +36,7 @@ import io.github.gcbond.openhc.connection.stack.UsbSocketRunner
 import io.github.gcbond.openhc.input.MediaKeys
 import io.github.gcbond.openhc.platform.log.Log
 import io.github.gcbond.openhc.platform.media.VideoDecoder
+import io.github.gcbond.openhc.platform.media.TouchLatencyProbe
 import io.github.gcbond.openhc.platform.net.NtbPort
 import io.github.gcbond.openhc.platform.net.VpnConsent
 import io.github.gcbond.openhc.platform.usb.PhoneUsbMode
@@ -247,9 +249,16 @@ class ConnectionController(context: Context) {
     fun sendInput(input: HiSightInput) {
         val current = inputTarget ?: return
         if (!current.inputReady) return
-        current.post {
+        val touchAtNs = if (input is HiSightInput.Touch) TouchLatencyProbe.onTouch() else 0L
+        current.postPriority {
+            if (input is HiSightInput.Touch) TouchLatencyProbe.onProtocolTask(touchAtNs)
+            val prepareStartedNs = System.nanoTime()
             try {
-                current.session.sendInput(input)
+                current.session.sendInput(input).also {
+                    if (input is HiSightInput.Touch) {
+                        TouchLatencyProbe.onProtocolPrepared(System.nanoTime() - prepareStartedNs)
+                    }
+                }
             } catch (e: IllegalStateException) {
                 // 两边的按下状态对不上（例如回控就绪前的按下没发出去）：清本地状态，下一次按下重新开始。
                 Log.d(TAG, "触摸状态对不上，清掉重来：${e.message}")
@@ -461,7 +470,7 @@ class ConnectionController(context: Context) {
 
         /** 车机媒体键的去处（[MediaKeys]）：按键在主线程上转进来，投到协议线程上发给手机。 */
         val keys = MediaKeys.Target("有线 #$id") { key ->
-            if (!tearingDown) post { MediaKeys.sendNow("有线 #$id", key, session::sendInput) }
+            if (!tearingDown) postPriority { MediaKeys.sendNow("有线 #$id", key, session::sendInput) }
         }
 
         /**
@@ -514,7 +523,13 @@ class ConnectionController(context: Context) {
         val runner: SocketRunner = SocketRunner(
             session,
             { event -> onProtocolEvent(this, event) },
-            SocketRunner.Options(threadName = "OpenHC-Session-$id", log = { Log.i(TAG_SESSION, "[$id] $it") }),
+            SocketRunner.Options(
+                threadName = "OpenHC-Session-$id",
+                log = { Log.i(TAG_SESSION, "[$id] $it") },
+                writeObserver = { channel, nanos ->
+                    if (channel == SessionChannel.REMOTE_CONTROL) TouchLatencyProbe.onSocketWrite(nanos)
+                },
+            ),
         )
 
         /**
@@ -530,6 +545,15 @@ class ConnectionController(context: Context) {
                 return
             }
             (usbRunner ?: return).submit(task)
+        }
+
+        /** 触摸/媒体键优先任务；只越过媒体数据，不改变连接生命周期与普通输入的先后。 */
+        fun postPriority(task: (Long) -> List<SessionOutput>) {
+            if (!userStackMode) {
+                runner.submitPriority(task)
+                return
+            }
+            (usbRunner ?: return).submitPriority(task)
         }
 
         init {

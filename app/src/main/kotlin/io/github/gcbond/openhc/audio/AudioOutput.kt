@@ -69,18 +69,35 @@ internal class AudioOutput(
      * 数值沿用 android4 分支实测调出来的一套（那边在安卓 5.1 车机上验证过）。
      */
     private val videoTuning: AudioTuning = prefs.playbackTuning().let {
-        AudioTuning(
-            startMillis = 250,
-            targetMillis = 350,
-            maxMillis = 800,
-            trackMillis = 150,
-            startWindowMillis = 0,
-            trimHoldMillis = 600_000,
-            extraDelayMillis = it.extraDelayMillis,
-            lowLatency = false,
-            mediaStream = it.mediaStream,
-            navigationStream = it.navigationStream,
-        )
+        if (prefs.mediaLowLatency) {
+            // 实验档：只动媒体音频。当前基线约 280–350ms，希望把起播/音轨缓冲和系统低延迟路径一起压下来；
+            // 代价是无线抖动下更容易欠载，设置默认关，等实车 A/B 再决定要不要推广。
+            AudioTuning(
+                startMillis = 150,
+                targetMillis = 200,
+                maxMillis = 500,
+                trackMillis = 80,
+                startWindowMillis = 0,
+                trimHoldMillis = 2_000,
+                extraDelayMillis = it.extraDelayMillis,
+                lowLatency = true,
+                mediaStream = it.mediaStream,
+                navigationStream = it.navigationStream,
+            )
+        } else {
+            AudioTuning(
+                startMillis = 250,
+                targetMillis = 350,
+                maxMillis = 800,
+                trackMillis = 150,
+                startWindowMillis = 0,
+                trimHoldMillis = 600_000,
+                extraDelayMillis = it.extraDelayMillis,
+                lowLatency = false,
+                mediaStream = it.mediaStream,
+                navigationStream = it.navigationStream,
+            )
+        }
     }
 
     /** 抓包到第一次有音频回调时才建（没声明扬声器、手机没要声音的连接不用开线程和文件）。 */

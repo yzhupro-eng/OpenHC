@@ -133,6 +133,8 @@ class UsbSocketRunner(
 
     /** 收到的以太网帧（接收线程 → 协议线程）。 */
     private val inboundFrames = LinkedBlockingQueue<Frame>()
+    /** 触摸/媒体键任务（调用线程 → 协议线程）；先于普通网络帧取，但同队列内保持 FIFO。 */
+    private val urgentTasks = LinkedBlockingQueue<Frame>()
 
     private val running = AtomicBoolean(true)
     private val terminated = CountDownLatch(1)
@@ -220,6 +222,13 @@ class UsbSocketRunner(
      */
     fun submit(task: (Long) -> List<SessionOutput>) {
         inboundFrames.add(Frame(STOP_MARKER, 0, task))
+    }
+
+    /** 同 [SocketRunner.submitPriority]：只用于触摸/媒体键等小输入任务。 */
+    fun submitPriority(task: (Long) -> List<SessionOutput>) {
+        urgentTasks.add(Frame(STOP_MARKER, 0, task))
+        // 唤醒可能正阻塞在 inboundFrames.poll 的协议线程；这个空帧本身不处理。
+        inboundFrames.add(Frame(STOP_MARKER, 0))
     }
 
     fun awaitTermination(timeoutMillis: Long): Boolean = terminated.await(timeoutMillis, TimeUnit.MILLISECONDS)
@@ -344,7 +353,7 @@ class UsbSocketRunner(
         try {
             execute(session.start(now()))
             while (!session.isEnded && running.get()) {
-                val frame = inboundFrames.poll(waitMillis(), TimeUnit.MILLISECONDS)
+                val frame = urgentTasks.poll() ?: inboundFrames.poll(waitMillis(), TimeUnit.MILLISECONDS)
                 if (!running.get() && (frame == null || (frame.length == 0 && frame.task == null))) break
                 if (frame != null) {
                     val task = frame.task

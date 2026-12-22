@@ -10,15 +10,17 @@ import io.github.gcbond.openhc.core.session.SessionOutput
 import io.github.gcbond.openhc.platform.log.Log
 import io.github.gcbond.openhc.platform.media.MediaKeyForwarder
 import io.github.gcbond.openhc.platform.media.MediaKeySession
+import io.github.gcbond.openhc.settings.MediaKeyPreferences
+import io.github.gcbond.openhc.eas.EasMediaSource
 
 /**
  * 车机的方向盘、媒体键转给手机（全进程唯一；有线和无线同时只有一个连接）。日志标签 `OpenHC-Keys`。
  *
  * 两个入口共用一个 [MediaKeyForwarder]（配对按下抬起、去掉重复）：
  * - **前台窗口**：主界面先把按键交给 [onWindowKey]，是媒体键、又有能发键的连接就吃掉并转给手机；
- * - **媒体按钮会话**（[MediaKeySession]）：补本应用不在前台（例如回到车机桌面）的情况。只在「按键已就绪」且
- *   「我们替手机拿着媒体焦点」时存在；长期失去媒体焦点（车机收音机等）、手机放弃焦点、连接结束时关掉，
- *   方向盘键交还车机。
+ * - **媒体按钮会话**（[MediaKeySession]）：补本应用不在前台（例如回到车机桌面）的情况。默认只在「按键已就绪」
+ *   且「我们替手机拿着媒体焦点」时存在；长期失去媒体焦点（车机收音机等）、手机放弃焦点、连接结束时关掉，
+ *   方向盘键交还车机。「不播放音乐也保留媒体键」实验开关打开后，按键就绪期间一直保留会话。
  *
  * 连接这边：手机选回了按键、接受了 PLAY 后调 [ready]，收尾时调 [gone]；音频焦点的变化经 [mediaFocus] 报进来
  * （可以早于 [ready]）。公开方法任意线程可调，状态都在主线程上改；[onWindowKey] 只在主线程上调。
@@ -40,6 +42,7 @@ object MediaKeys {
     private var appContext: Context? = null
     private var target: Target? = null
     private var session: MediaKeySession? = null
+    private var keepSession = false
 
     /** 这次连接可以发键了（手机选回了按键事件、接受了 PLAY）。 */
     fun ready(context: Context, target: Target) {
@@ -54,8 +57,10 @@ object MediaKeys {
             this.target = target
             target.keysReady = true
             forwarder.ready = true
+            keepSession = MediaKeyPreferences(app).keepSession
             Log.i(TAG, "按键已就绪（${target.label}）：方向盘、媒体键转给手机；替手机拿着媒体焦点：${yesNo(target.mediaFocus)}")
-            updateSession("按键就绪")
+            updateSession(if (keepSession) "按键就绪，常驻开关开" else "按键就绪")
+            if (MediaKeyPreferences(app).nativeEasSource) EasMediaSource.start(app)
         }
     }
 
@@ -68,8 +73,10 @@ object MediaKeys {
             if (this.target !== target) return@post
             this.target = null
             forwarder.ready = false
+            keepSession = false
             Log.i(TAG, "按键停用（${target.label}）：连接结束，媒体键交还车机")
             updateSession("连接结束")
+            EasMediaSource.stop()
         }
     }
 
@@ -80,6 +87,9 @@ object MediaKeys {
             target.mediaFocus = held
             if (this.target !== target) return@post
             Log.i(TAG, "替手机拿着媒体焦点：${yesNo(held)}（${target.label}）")
+            if (!held && keepSession) {
+                Log.i(TAG, "媒体焦点放掉了，但常驻开关保留媒体按钮会话")
+            }
             updateSession(if (held) "拿到媒体焦点" else "媒体焦点放掉了")
         }
     }
@@ -122,8 +132,32 @@ object MediaKeys {
      * 调用方不要再往下派；返回 false 照常处理。
      */
     fun onWindowKey(event: KeyEvent): Boolean {
-        if (event.keyCode !in MediaKeyForwarder.KEY_CODES) return false
+        if (event.keyCode !in MediaKeyForwarder.KEY_CODES) {
+            if (event.repeatCount == 0) {
+                Log.i(
+                    TAG,
+                    "未识别的窗口按键：keyCode=${event.keyCode} action=${event.action} " +
+                        "scanCode=${event.scanCode} source=${event.source}",
+                )
+            }
+            return false
+        }
         return handle(event, MediaKeyForwarder.Source.WINDOW)
+    }
+
+    /**
+     * EAS 媒体中心（车机自己的方控桥）发来的高层命令。和窗口/媒体会话走同一个
+     * 配对、去重与发送路径，所以不需要 EVCC 的媒体桥也能转给手机。
+     */
+    fun onEasCommand(command: MediaKeyForwarder.Command) {
+        main.post {
+            val result = forwarder.onCommand(command)
+            Log.i(
+                TAG,
+                "收到播放控制命令 ${MediaKeyForwarder.label(command.keyCode)}，来自车机 EAS 媒体源：${result.note}",
+            )
+            deliver(result)
+        }
     }
 
     // ---------------- 主线程 ----------------
@@ -162,7 +196,7 @@ object MediaKeys {
     /** 媒体按钮会话只在「按键就绪」且「替手机拿着媒体焦点」时存在。 */
     private fun updateSession(why: String) {
         val current = target
-        val want = current != null && current.keysReady && current.mediaFocus
+        val want = current != null && current.keysReady && (current.mediaFocus || keepSession)
         val open = session
         if (want && open == null) {
             val context = appContext ?: return

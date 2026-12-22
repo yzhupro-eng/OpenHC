@@ -1,6 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- 设置页：画面调试开关 -->
+    <string name="settings_latency_mode">延迟与流畅度</string>
+    <string name="settings_latency_mode_summary">卡顿或操作慢半拍时换一档</string>
+    <string name="settings_latency_mode_smooth">流畅优先</string>
+    <string name="settings_latency_mode_smooth_plus">顺滑+</string>
+    <string name="settings_latency_mode_low">低延迟</string>
+    <string name="settings_latency_mode_minimum">最低延迟</string>
+    <string name="settings_latency_mode_source">源时间戳平滑（实验）</string>
+    <string name="settings_latency_mode_hint">流畅优先：按屏幕刷新节拍上屏，同一次刷新最多放一帧新画面，最多扣 2 帧，画面最匀。顺滑+：最多扣 6 帧并允许晚到帧继续排队，专门吸收无线抖动，画面更稳，但可能多等约 0.1 秒，触摸也会更慢。低延迟：仍按屏幕节拍，但最多只扣 1 帧，新帧来了会替换扣着的旧帧，比流畅优先少等约一帧。最低延迟：解码出来立即上屏，不等节拍，延迟最低，但帧率接近刷新率时容易跳帧。源时间戳平滑：用手机帧时间戳映射到车机时钟，再按自适应延迟定时送显，目标是减少排队等待；目前是默认不选的实验档，PTS 不可用或异常时回退到立即送显。对比时看日志 OpenHC-Video：每 5 秒两行，第一行的「解码」和「上屏」，第二行的「两帧同刷新」「顺延」「顶替」和「节拍多等」。本次试验默认低延迟；下次连接生效。</string>
     <string name="settings_full_screen">全屏显示</string>
     <string name="settings_full_screen_hint">开：画面铺满整屏。关：给车机底部的导航栏留出位置，画面不被挡住。下次连接生效。</string>
     <string name="settings_video_frame_pacing">按屏幕刷新节拍上屏（调试，默认开）</string>

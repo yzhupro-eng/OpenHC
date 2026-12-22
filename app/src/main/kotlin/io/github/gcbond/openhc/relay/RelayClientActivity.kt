@@ -33,6 +33,7 @@ import io.github.gcbond.openhc.platform.media.MicCapture
 import io.github.gcbond.openhc.platform.media.VideoDecoder
 import io.github.gcbond.openhc.settings.AudioPreferences
 import io.github.gcbond.openhc.settings.RelayPreferences
+import io.github.gcbond.openhc.settings.VideoPreferences
 
 /**
  * 车机瘦客户端（接收端）界面。交互对齐原生车机投屏：
@@ -143,7 +144,7 @@ class RelayClientActivity : Activity() {
             override fun onDecoderUnavailable(detail: String) {
                 main.post { overlayText.text = "解码不可用：$detail" }
             }
-        })
+        }, VideoPreferences(this).decoderOptions())
         view.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) = decoder.setSurface(holder.surface)
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = decoder.setSurface(holder.surface)

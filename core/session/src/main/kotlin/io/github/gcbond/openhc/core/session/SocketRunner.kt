@@ -9,11 +9,13 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketException
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.PriorityBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 用 java.net 阻塞 I/O 执行 [SessionLogic] 给出的动作，安卓和电脑通用（不引用安卓类）。
@@ -55,6 +57,8 @@ class SocketRunner(
         val threadName: String = "openhc-session",
         /** 执行器自己的诊断日志（不含收发的内容）。 */
         val log: (String) -> Unit = {},
+        /** 一次 TCP write 返回后的观察者（通道、耗时纳秒）；诊断用，默认空实现。 */
+        val writeObserver: (SessionChannel, Long) -> Unit = { _, _ -> },
     ) {
         init {
             require(connectTimeoutMillis > 0) { "connectTimeoutMillis 必须为正" }
@@ -118,6 +122,7 @@ class SocketRunner(
     }
 
     private class ConnectionResource(id: Int, val socket: Socket, buffers: Int, size: Int) : Resource(id) {
+        lateinit var channel: SessionChannel
         val pool = BufferPool(buffers, size)
         override fun closeSocket() = closeQuietly(socket)
     }
@@ -127,7 +132,18 @@ class SocketRunner(
         override fun closeSocket() = closeQuietly(socket)
     }
 
-    private val queue = LinkedBlockingQueue<Input>()
+    /**
+     * 输入任务和网络数据共用协议线程，但触摸/按键这类小任务不能被已经排队的视频块挡住。
+     * 只有 [submitPriority] 进来的任务可以越队；同优先级按序号 FIFO，连接建立/关闭/数据到达
+     * 等普通输入之间仍保持原来的先后顺序。Stop 最优先，避免收尾等待大批视频数据。
+     */
+    private class Queued(val priority: Int, val sequence: Long, val input: Input)
+
+    private val queue = PriorityBlockingQueue(
+        128,
+        compareBy<Queued> { it.priority }.thenBy { it.sequence },
+    )
+    private val sequence = AtomicLong()
 
     /** 同步动作的结果（监听开好、写失败等），在当前这批动作执行完后、处理下一个外部输入之前交给会话。只在协议线程上用。 */
     private val immediate = java.util.ArrayDeque<() -> List<SessionOutput>>()
@@ -167,12 +183,20 @@ class SocketRunner(
 
     /** 请求本机结束会话（会话按协议收尾）。不阻塞，可以从任何线程调用、重复调用。 */
     fun stop() {
-        queue.add(Input.Stop)
+        enqueue(Input.Stop, PRIORITY_STOP)
     }
 
     /** 在协议线程上执行 [task]（例如 `session.sendInput(…)`），执行它返回的动作。参数是当前单调时钟毫秒。 */
     fun submit(task: (Long) -> List<SessionOutput>) {
-        queue.add(Input.Task(task))
+        enqueue(Input.Task(task), PRIORITY_NORMAL)
+    }
+
+    /**
+     * 高优先级任务：只用于触摸/媒体键这类必须尽快写出的几十字节输入。
+     * 不改变同优先级输入顺序；不要用它提交耗时工作或音视频数据。
+     */
+    fun submitPriority(task: (Long) -> List<SessionOutput>) {
+        enqueue(Input.Task(task), PRIORITY_INPUT)
     }
 
     /** 等协议线程结束（全部资源已关闭、全部线程已退出）。 */
@@ -197,7 +221,7 @@ class SocketRunner(
         abandoned = true
         val all = synchronized(lock) { resources.values.toList() }
         for (resource in all) resource.close()
-        queue.add(Input.Stop)
+        enqueue(Input.Stop, PRIORITY_STOP)
         if (!awaitTermination(options.stopGraceMillis)) options.log("强制关闭后协议线程仍未结束")
     }
 
@@ -208,7 +232,7 @@ class SocketRunner(
             execute(session.start(now()))
             drainImmediate()
             while (!session.isEnded && !abandoned) {
-                val input = queue.poll(waitMillis(), TimeUnit.MILLISECONDS)
+                val input = queue.poll(waitMillis(), TimeUnit.MILLISECONDS)?.input
                 if (abandoned) break
                 if (input != null) dispatch(input)
                 drainImmediate()
@@ -318,7 +342,9 @@ class SocketRunner(
 
     private fun connect(action: SessionAction.Connect) {
         val socket = Socket()
-        val connection = ConnectionResource(action.id, socket, options.buffersPerConnection, options.readBufferBytes)
+        val connection = ConnectionResource(action.id, socket, options.buffersPerConnection, options.readBufferBytes).also {
+            it.channel = action.channel
+        }
         val thread = newThread(action.channel, action.id) {
             try {
                 socket.connect(InetSocketAddress(InetAddress.getByName(action.host), action.port), options.connectTimeoutMillis)
@@ -328,6 +354,7 @@ class SocketRunner(
                 }
                 return@newThread
             }
+            tuneTcpNoDelay(socket, action.channel)
             post(Input.Connected(action.id))
             readLoop(connection)
         }
@@ -338,8 +365,21 @@ class SocketRunner(
         thread.start()
     }
 
+    /**
+     * 交互 TCP 小包不能等 Nagle：触摸/按键每个包只有几十字节，等对端 ACK 或攒包会直接变成操作延迟。
+     * DiPlay 发 CarPlay HID 事件时也专门关掉了 Nagle；这里对所有车机侧 TCP 连接做同样处理。
+     */
+    private fun tuneTcpNoDelay(socket: Socket, channel: SessionChannel) {
+        try {
+            socket.tcpNoDelay = true
+        } catch (e: SocketException) {
+            options.log("${channel.label}：设置 TCP_NODELAY 失败，继续使用默认值（${describe(e)}）")
+        }
+    }
+
     private fun write(action: SessionAction.Write) {
         val connection = lookup(action.id) as? ConnectionResource ?: return
+        val startedNs = System.nanoTime()
         try {
             connection.socket.getOutputStream().write(action.bytes)
         } catch (e: IOException) {
@@ -347,6 +387,8 @@ class SocketRunner(
                 val message = "写 ${action.bytes.size} 字节失败：${describe(e)}"
                 immediate.add { session.onIoError(action.id, message, now()) }
             }
+        } finally {
+            options.writeObserver(connection.channel, System.nanoTime() - startedNs)
         }
     }
 
@@ -465,7 +507,10 @@ class SocketRunner(
             if (!listener.closed.get()) post(Input.Failed(action.id, "${action.channel.label}监听出错：${describe(e)}"))
             return
         }
-        val connection = ConnectionResource(action.acceptId, socket, options.buffersPerConnection, options.readBufferBytes)
+        val connection = ConnectionResource(action.acceptId, socket, options.buffersPerConnection, options.readBufferBytes).also {
+            it.channel = action.channel
+        }
+        tuneTcpNoDelay(socket, action.channel)
         if (!register(connection, null)) {
             closeQuietly(socket)
             return
@@ -552,7 +597,11 @@ class SocketRunner(
     // ---------------- 工具 ----------------
 
     private fun post(input: Input) {
-        queue.add(input)
+        enqueue(input, PRIORITY_NORMAL)
+    }
+
+    private fun enqueue(input: Input, priority: Int) {
+        queue.add(Queued(priority, sequence.getAndIncrement(), input))
     }
 
     private fun lookup(id: Int): Resource? = synchronized(lock) { resources[id] }
@@ -572,6 +621,10 @@ class SocketRunner(
     }
 
     private companion object {
+        const val PRIORITY_STOP = 0
+        const val PRIORITY_INPUT = 1
+        const val PRIORITY_NORMAL = 2
+
         /** 没有定时任务时协议线程最长等多久再看一眼。 */
         const val IDLE_WAIT_MILLIS = 1_000L
 

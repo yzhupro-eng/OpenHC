@@ -55,6 +55,14 @@ class AudioPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_LOW_LATENCY, true)
         set(value) = prefs.edit { putBoolean(KEY_LOW_LATENCY, value) }
 
+    /**
+     * 投屏音乐低延迟实验档：默认关。打开后媒体播放器用更薄的起播/音轨缓冲，并申请低延迟输出。
+     * 只影响投屏里的音乐；导航、通话、提示音仍用原来的参数。
+     */
+    var mediaLowLatency: Boolean
+        get() = prefs.getBoolean(KEY_MEDIA_LOW_LATENCY, false)
+        set(value) = prefs.edit { putBoolean(KEY_MEDIA_LOW_LATENCY, value) }
+
     /** 音乐（媒体那一路）放到车机的哪个声道：自动（默认）或 1～20 号，见 [AudioStreamChoice]。 */
     var mediaStream: Int
         get() = AudioStreamChoice.normalize(prefs.getInt(KEY_MEDIA_STREAM, AudioStreamChoice.AUTO))
@@ -151,6 +159,7 @@ class AudioPreferences(context: Context) {
         private const val KEY_MULTI_BUS = "debug_multi_bus"
         private const val KEY_DELAY = "delay_millis"
         private const val KEY_LOW_LATENCY = "debug_low_latency"
+        private const val KEY_MEDIA_LOW_LATENCY = "media_low_latency"
         private const val KEY_MEDIA_STREAM = "media_stream"
         private const val KEY_NAVIGATION_STREAM = "navigation_stream"
         private const val KEY_MIC_ENABLED = "mic_enabled"

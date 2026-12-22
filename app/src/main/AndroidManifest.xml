@@ -23,6 +23,15 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <!--
+        实验：OpenHC 直接作为车机 EAS 媒体中心（ecarx.xsf.mediacenter）的媒体源，
+        用来自主接方向盘的播放/暂停/切歌；它和 EVCC 的媒体桥不能同时作为当前源。
+        这是车机 OEM 的受保护权限；普通安装可能拿不到，拿不到时 EAS 注册会失败并只记日志。
+    -->
+    <uses-permission
+        android:name="ecarx.oem.permission.OPENAPI_MEDIACENTER_PERMISSION"
+        tools:ignore="ProtectedPermissions" />
+
+    <!--
         无线连接（扫码 → 蓝牙 → WiFi：车机开热点）：
         - 蓝牙：安卓 11 及以前是安装即授予的旧权限；安卓 12 起开 RFCOMM 监听要运行时权限「附近的设备」。
         - WiFi：读写 WiFi 状态是普通权限；开本地热点在安卓 13 起要「附近的 WiFi 设备」（声明不用于定位），
@@ -87,6 +96,8 @@
         <intent>
             <action android:name="android.intent.action.BYD_APPSTARTMANAGEMENT" />
         </intent>
+        <!-- EAS Framework 的绑定目标，Android 11+ 需要可见。 -->
+        <package android:name="com.ecarx.sdk.openapi" />
     </queries>
 
     <application

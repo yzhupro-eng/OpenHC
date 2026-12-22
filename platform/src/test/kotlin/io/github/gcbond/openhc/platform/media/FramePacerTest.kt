@@ -106,6 +106,38 @@ class FramePacerTest {
     }
 
     @Test
+    fun lowLatencyCapReplacesTheOnlyHeldFrame() {
+        val grid = gridWithSample()
+        val pacer = FramePacer(maxQueued = 1)
+        pacer.onFrame(latch(20) - P / 3, grid, D, paced = true)
+        assertEquals(FramePacer.HOLD, pacer.onFrame(latch(20) - P / 6, grid, D, paced = true))
+        assertEquals(1, pacer.queued)
+        val third = latch(20) + P / 10
+        assertEquals(FramePacer.REPLACE, pacer.onFrame(third, grid, D, paced = true))
+        assertEquals(1, pacer.queued, "最多只扣一帧")
+        pacer.onHeadDue(pacer.nextReleaseAtNs, grid, D)
+        assertEquals(third, pacer.shownOutputNs, "扣着的旧帧被替换掉")
+        assertEquals(latch(21), pacer.shownLatchNs)
+    }
+
+    @Test
+    fun deepQueueHoldsAFrameThatTheNormalPacerWouldReplace() {
+        val grid = gridWithSample()
+        val third = latch(20) - P / 10
+
+        val deep = FramePacer(maxQueued = 6, dropLate = false)
+        deep.onFrame(latch(20) - P / 3, grid, D, paced = true)
+        assertEquals(FramePacer.HOLD, deep.onFrame(latch(20) - P / 6, grid, D, paced = true))
+        assertEquals(FramePacer.HOLD, deep.onFrame(third, grid, D, paced = true))
+        assertEquals(2, deep.queued, "顺滑+允许把晚两拍的帧继续排队")
+
+        val normal = FramePacer()
+        normal.onFrame(latch(20) - P / 3, grid, D, paced = true)
+        assertEquals(FramePacer.HOLD, normal.onFrame(latch(20) - P / 6, grid, D, paced = true))
+        assertEquals(FramePacer.REPLACE, normal.onFrame(third, grid, D, paced = true))
+    }
+
+    @Test
     fun lateTimerCountsTheRefreshActuallyMade() {
         val grid = gridWithSample()
         val pacer = FramePacer()

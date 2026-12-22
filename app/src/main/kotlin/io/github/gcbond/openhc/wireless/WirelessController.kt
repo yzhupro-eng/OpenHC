@@ -29,6 +29,7 @@ import io.github.gcbond.openhc.core.hisight.AccessUnit
 import io.github.gcbond.openhc.core.hisight.AccessUnitSink
 import io.github.gcbond.openhc.core.hisight.HiSightInput
 import io.github.gcbond.openhc.core.nearby.BleAdvertisement
+import io.github.gcbond.openhc.core.session.SessionChannel
 import io.github.gcbond.openhc.core.session.SessionEvent
 import io.github.gcbond.openhc.core.session.SocketRunner
 import io.github.gcbond.openhc.core.session.VideoParameters
@@ -49,6 +50,7 @@ import io.github.gcbond.openhc.platform.bluetooth.RfcommClient
 import io.github.gcbond.openhc.platform.bluetooth.RfcommServer
 import io.github.gcbond.openhc.platform.log.Log
 import io.github.gcbond.openhc.platform.media.VideoDecoder
+import io.github.gcbond.openhc.platform.media.TouchLatencyProbe
 import io.github.gcbond.openhc.platform.wifi.CarHotspot
 import io.github.gcbond.openhc.platform.wifi.CarHotspotSettings
 import io.github.gcbond.openhc.platform.wifi.CarHotspotSwitch
@@ -61,6 +63,7 @@ import io.github.gcbond.openhc.settings.AudioPreferences
 import io.github.gcbond.openhc.settings.AutoConnectMode
 import io.github.gcbond.openhc.settings.ClarityPreferences
 import io.github.gcbond.openhc.settings.MediaKeyPreferences
+import io.github.gcbond.openhc.settings.VideoPreferences
 import io.github.gcbond.openhc.settings.WirelessNetworkPreferences
 import io.github.gcbond.openhc.settings.WirelessPreferences
 import io.github.gcbond.openhc.startup.BootStart
@@ -422,9 +425,16 @@ class WirelessController(
     fun sendInput(input: HiSightInput) {
         val current = inputTarget ?: return
         if (!current.inputReady) return
-        current.runner.submit {
+        val touchAtNs = if (input is HiSightInput.Touch) TouchLatencyProbe.onTouch() else 0L
+        current.runner.submitPriority {
+            if (input is HiSightInput.Touch) TouchLatencyProbe.onProtocolTask(touchAtNs)
+            val prepareStartedNs = System.nanoTime()
             try {
-                current.bridge.sendInput(input)
+                current.bridge.sendInput(input).also {
+                    if (input is HiSightInput.Touch) {
+                        TouchLatencyProbe.onProtocolPrepared(System.nanoTime() - prepareStartedNs)
+                    }
+                }
             } catch (e: IllegalStateException) {
                 Log.d(TAG, "触摸状态对不上，清掉重来：${e.message}")
                 mutableTouchResets.update { it + 1 }
@@ -1074,6 +1084,9 @@ class WirelessController(
         /** 是否“中转手机”模式：本机不解码/不放音，音视频经 TCP 转发给车机瘦客户端。 */
         val relayEnabled = RelayPreferences(app).isRelay
 
+        /** 上屏策略和解码器选项，开始连接时读一次；无线以前漏传，导致设置页的帧节拍/最低延迟只对有线生效。 */
+        val videoOptions: VideoDecoder.Options = VideoPreferences(app).decoderOptions()
+
         /** 中转服务端：车机瘦客户端连进来，收输入、发音视频；非中转模式为 null。 */
         val relayServer: RelayServer? = if (relayEnabled) {
             RelayServer(
@@ -1094,7 +1107,7 @@ class WirelessController(
 
         /** 车机媒体键的去处（[MediaKeys]）：按键在主线程上转进来，投到协议线程上经桥接发给手机。 */
         val keys = MediaKeys.Target("无线 #$id") { key ->
-            if (!tearingDown) runner.submit { MediaKeys.sendNow("无线 #$id", key, bridge::sendInput) }
+            if (!tearingDown) runner.submitPriority { MediaKeys.sendNow("无线 #$id", key, bridge::sendInput) }
         }
         val mediaKeysDeclared = config.mediaKeyInput
 
@@ -1181,7 +1194,13 @@ class WirelessController(
         val runner: SocketRunner = SocketRunner(
             bridge,
             { event -> onProtocolEvent(this, event) },
-            SocketRunner.Options(threadName = "OpenHC-Wireless-$id", log = { Log.i(TAG, "[$id] 执行器：$it") }),
+            SocketRunner.Options(
+                threadName = "OpenHC-Wireless-$id",
+                log = { Log.i(TAG, "[$id] 执行器：$it") },
+                writeObserver = { channel, nanos ->
+                    if (channel == SessionChannel.REMOTE_CONTROL) TouchLatencyProbe.onSocketWrite(nanos)
+                },
+            ),
         )
         val causes = WirelessEndTracker()
         var touchNegotiated = false
@@ -1327,7 +1346,7 @@ class WirelessController(
     private fun prepareDecoder(current: Attempt, video: VideoParameters) {
         val decoder = synchronized(current.decoderLock) {
             if (current.tearingDown) return
-            current.videoDecoder ?: VideoDecoder(DecoderListener(current.id)).also {
+            current.videoDecoder ?: VideoDecoder(DecoderListener(current.id), current.videoOptions).also {
                 current.videoDecoder = it
                 current.sink.target = it
                 mutableDecoder.value = it

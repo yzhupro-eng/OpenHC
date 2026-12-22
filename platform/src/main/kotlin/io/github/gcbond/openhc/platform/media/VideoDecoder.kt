@@ -76,7 +76,7 @@ import kotlin.math.abs
  * 的说明：同一次 VSYNC 送了几帧，只显示最后一帧）。出帧立即送显时，手机发帧、传输、解码的抖动会让两帧落进
  * 同一次取帧：平板真机 60 帧时上屏回调只有 44～49 帧/秒，30 帧时几乎不少。所以默认（[Options.framePacing]）
  * 按 [FramePacer] 送显：多数帧照样马上送；和上一个送出的帧落在同一次取帧的，扣到下一次取帧再送；每帧最多晚
- * 一个刷新周期（60Hz 屏 16.7ms，55Hz 屏 18.2ms），同一时刻最多扣着两帧。平均多等多少取决于抖动的样子，
+ * 一个刷新周期（60Hz 屏 16.7ms，55Hz 屏 18.2ms），同一时刻最多扣着 [Options.maxHeldFrames] 帧。平均多等多少取决于抖动的样子，
  * 在 0 到一个周期之间，统计第二行的「节拍多等」就是它（细节见 [FramePacer]）。取帧时刻由 Choreographer 的刷新回调
  * （注册在解码线程上，有帧要显示时才开、空闲 [VSYNC_IDLE_NS] 后停）和屏幕给的时序（[setDisplayTiming]）推算，
  * 见 [VsyncGrid]、[DisplayTiming]。关掉节拍就是原来的立即送显；统计第二行在两种做法下都推算「两帧同刷新」，用来对照。
@@ -151,12 +151,24 @@ class VideoDecoder @JvmOverloads constructor(
          * 按屏幕刷新的节拍送显（类注释「上屏节拍」），false 是立即送显。运行中可以用 [VideoDecoder.framePacing] 切换。
          */
         val framePacing: Boolean = true,
+        /** 解码器交出、还没送显的帧最多扣几帧；1 = 低延迟，2 = 流畅优先（默认），6 = 顺滑+（试验）。 */
+        val maxHeldFrames: Int = 2,
+        /** 顺滑+：允许队列在晚于最早拍两拍以上时仍继续扣帧，用延迟换抗抖动；默认 false。 */
+        val allowDeepQueue: Boolean = false,
+        /**
+         * 试验：用手机帧 PTS 映射到车机时钟，再按自适应延迟交给 SurfaceFlinger；PTS 不可用时回退到原节拍。
+         * 只在无 B 帧的流上启用。
+         */
+        val sourceTiming: Boolean = false,
     ) {
         init {
             require(statsIntervalMs > 0) { "statsIntervalMs 必须是正数" }
             require(statsLogEvery >= 0) { "statsLogEvery 不能是负数" }
             require(stallTimeoutMs > 0) { "stallTimeoutMs 必须是正数" }
             require(cacheMaxBytes > 0 && cacheMaxFrames > 0) { "缓存上限必须是正数" }
+            require(maxHeldFrames in 1..FramePacer.MAX_QUEUED) {
+                "最多扣住的帧数只能是 1～${FramePacer.MAX_QUEUED}：$maxHeldFrames"
+            }
         }
     }
 
@@ -268,7 +280,8 @@ class VideoDecoder @JvmOverloads constructor(
     // ---------------------------------------------------------------- 上屏节拍（解码线程独占，见 FramePacer）
 
     private val vsyncGrid = VsyncGrid()
-    private val pacer = FramePacer()
+    private val pacer = FramePacer(options.maxHeldFrames, dropLate = !options.allowDeepQueue)
+    private val sourcePacer = SourceTimestampPacer()
 
     /** [pacer] 扣着的输出序号（属于 [outputCodec]），和 pacer 里的队列一一对应、顺序相同。 */
     private val heldIndices = IntArray(FramePacer.MAX_QUEUED)
@@ -297,7 +310,10 @@ class VideoDecoder @JvmOverloads constructor(
     private val handler = Handler(thread.looper)
     private val codecCallback = CodecCallback()
     private val renderListener = MediaCodec.OnFrameRenderedListener { c, _, _ ->
-        if (c === codec && !outputOnPlaceholder) stats.onRendered()
+        if (c === codec && !outputOnPlaceholder) {
+            stats.onRendered()
+            TouchLatencyProbe.onFrameRendered()
+        }
     }
     private val holdTimeout = Runnable { onReplayHoldTimeout() }
     private val vsyncCallback = Choreographer.FrameCallback { frameTimeNanos -> onVsync(frameTimeNanos) }
@@ -570,7 +586,8 @@ class VideoDecoder @JvmOverloads constructor(
             buffer.clear()
             cache.copyTo(seq, buffer)
             val streamPtsUs = cache.streamPtsUs(seq)
-            val ptsUs = if (!replay && options.useStreamTimestamps && streamPtsUs >= 0) streamPtsUs else nextPtsUs()
+            val streamTimestamps = options.useStreamTimestamps || options.sourceTiming
+            val ptsUs = if (!replay && streamTimestamps && streamPtsUs >= 0) streamPtsUs else nextPtsUs()
             // 先记下再送：出帧回调最早也在送进去之后。
             if (replay && !config) replays.onQueued(ptsUs, seq == cache.replayLastSeq)
             c.queueInputBuffer(index, 0, length, ptsUs, if (config) MediaCodec.BUFFER_FLAG_CODEC_CONFIG else 0)
@@ -674,6 +691,26 @@ class VideoDecoder @JvmOverloads constructor(
     /** [presenter] 的出口（解码线程）：要上屏的按节拍送，不上屏的直接还给解码器。 */
     private fun releaseOutput(index: Int, render: Boolean) {
         if (render) showOutput(index) else releaseNow(index, false)
+    }
+
+    /** 源时间戳试验路径：把 PTS 映射成未来的 System.nanoTime，让 SurfaceFlinger 定时取帧。 */
+    private fun releaseSourceFrame(index: Int, senderPtsUs: Long) {
+        val now = System.nanoTime()
+        val target = sourcePacer.onFrame(senderPtsUs, now)
+        if (target == null) {
+            showOutput(index)
+            return
+        }
+        lastShowNs = now
+        if (target <= now) releaseNow(index, true) else releaseAt(index, target)
+    }
+
+    private fun releaseAt(index: Int, timestampNs: Long) {
+        try {
+            outputCodec?.releaseOutputBuffer(index, timestampNs)
+        } catch (e: IllegalStateException) {
+            // 解码器刚被别的线程释放。
+        }
     }
 
     private fun releaseNow(index: Int, render: Boolean) {
@@ -825,6 +862,9 @@ class VideoDecoder @JvmOverloads constructor(
                 val c = createCodec(candidate) ?: break
                 val format = buildFormat(candidate, tier, sps, csd0, csd1, inputSize, vendorKeys)
                 if (startCodec(c, format, surface, tier)) {
+                    if (vendorKeys.isNotEmpty()) {
+                        Log.i(TAG, "解码器 ${c.name} 已带厂商低延迟键：${vendorKeys.joinToString { "${it.first}=${it.second}" }}")
+                    }
                     installLocked(c, sps, decodeOrder, surface, tier)
                     return true
                 }
@@ -918,10 +958,13 @@ class VideoDecoder @JvmOverloads constructor(
             TAG,
             "解码器 ${c.name} 已启动：${sps.width}x${sps.height}，profile ${sps.profileIdc}，档位 $tier，" +
                 "按解码顺序输出=$decodeOrder，输出到${if (outputOnPlaceholder) "占位 Surface" else "视图 Surface"}，" +
-                "上屏节拍${if (framePacing) "开" else "关"}",
+                "上屏节拍${if (framePacing) "开" else "关"}" +
+                    (if (framePacing) "，最多扣 ${options.maxHeldFrames} 帧" else "") +
+                    (if (options.sourceTiming) "，源时间戳平滑开" else ""),
         )
         val width = sps.width
         val height = sps.height
+        sourcePacer.reset()
         handler.post { updateVideoSize(width, height) }
     }
 
@@ -1111,13 +1154,21 @@ class VideoDecoder @JvmOverloads constructor(
             val visible = !outputOnPlaceholder
             val kind = replays.classify(info.presentationTimeUs)
             handler.removeCallbacks(holdTimeout)
-            if (presenter.onOutput(index, kind, visible)) handler.postDelayed(holdTimeout, DecoderTiming.REPLAY_HOLD_MS)
+            val useSource = options.sourceTiming && codecDecodeOrder && kind == ReplayTracker.FRESH && visible
+            if (useSource) {
+                // 源时间戳路径不使用 app 侧扣帧；先把可能还在的重放帧放掉，再交给 SurfaceFlinger 定时。
+                presenter.onIdle(visible)
+                releaseSourceFrame(index, info.presentationTimeUs)
+            } else if (presenter.onOutput(index, kind, visible)) {
+                handler.postDelayed(holdTimeout, DecoderTiming.REPLAY_HOLD_MS)
+            }
             when (kind) {
                 ReplayTracker.FRESH -> {
                     if (visible) freshFramesShown++
                     // 用手机时间戳对照时算不出入队到出帧的时间，延迟记为无效值（统计里不计入）。
+                    val streamTimestamps = options.useStreamTimestamps || options.sourceTiming
                     val latencyUs =
-                        if (options.useStreamTimestamps) -1L else System.nanoTime() / 1000 - info.presentationTimeUs
+                        if (streamTimestamps) -1L else System.nanoTime() / 1000 - info.presentationTimeUs
                     stats.onDecoded(latencyUs)
                 }
                 ReplayTracker.REPLAY_LAST -> {
@@ -1192,6 +1243,7 @@ class VideoDecoder @JvmOverloads constructor(
         if (options.statsLogEvery > 0 && ++ticksSinceLog >= options.statsLogEvery) {
             ticksSinceLog = 0
             Log.i(TAG, snapshot.toString())
+            if (options.sourceTiming) Log.i(TAG, sourcePacer.summary())
         }
         try {
             listener.onStats(snapshot)
