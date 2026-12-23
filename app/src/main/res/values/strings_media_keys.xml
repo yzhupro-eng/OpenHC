@@ -2,12 +2,7 @@
 <resources>
     <!-- 设置页：方向盘、媒体键切歌 -->
     <string name="settings_media_keys">方向盘按键</string>
-    <string name="settings_media_keys_enabled">方向盘、媒体键控制手机音乐</string>
-    <string name="settings_media_keys_hint">开：方向盘或媒体键的播放、暂停、上一首、下一首交给手机。默认回到车机桌面时只有手机正在放歌才交给手机，切到车机收音机等以后还给车机；下面的常驻实验开关可以让没放歌时也保留会话。关：这些键照车机原来的方式用。下次连接生效。</string>
-    <string name="settings_media_keys_keep_session">不播放音乐也保留媒体键（实验）</string>
-    <string name="settings_media_keys_keep_session_summary">默认关；开：没放歌时也能用方控的播放键启动手机音乐</string>
-    <string name="settings_media_keys_keep_session_hint">开：连接期间一直保留媒体按钮会话，即使手机没放音乐；按播放键可以尝试启动手机音乐。可能抢车机收音机等媒体键，和车机其他媒体应用同时使用时先关掉。只影响播放/暂停/上一首/下一首，不处理音量加减键。下次连接生效。</string>
-    <string name="settings_media_keys_native_eas">OpenHC 自己接车机媒体源（实验）</string>
-    <string name="settings_media_keys_native_eas_summary">默认关；开：不依赖 EVCC 媒体桥，直接收车机方控</string>
-    <string name="settings_media_keys_native_eas_hint">开：向车机 EAS 媒体中心注册为音乐源，直接接收播放/暂停/上一首/下一首。需要关闭 EVCC 的媒体桥，避免两边抢当前媒体源。只处理媒体键，不含音量加减。普通安装可能拿不到车机媒体中心权限；失败会在日志里以 OpenHC-Eas 开头记录，不影响原来的路径。下次连接生效。</string>
+    <string name="settings_media_keys_native_eas">OpenHC 直接接车机媒体源</string>
+    <string name="settings_media_keys_native_eas_summary">开：不依赖 EVCC 媒体桥，直接收方向盘播放/暂停/切歌；关：媒体键交给车机</string>
+    <string name="settings_media_keys_native_eas_hint">开：向车机 EAS 媒体中心注册为音乐源，直接接收播放/暂停/上一首/下一首。需要关闭 EVCC 的媒体桥，避免两边抢当前媒体源。只处理媒体键，不含音量加减；不同车机兼容性可能不同，失败看 OpenHC-Eas 日志。下次连接生效。</string>
 </resources>

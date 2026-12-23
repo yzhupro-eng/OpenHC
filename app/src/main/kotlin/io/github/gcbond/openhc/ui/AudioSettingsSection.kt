@@ -1,8 +1,12 @@
 package io.github.gcbond.openhc.ui
 
+import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,13 +38,16 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
 import io.github.gcbond.openhc.R
+import io.github.gcbond.openhc.audio.MicPermission
 import io.github.gcbond.openhc.platform.log.Log
 import io.github.gcbond.openhc.platform.media.AudioPreview
 import io.github.gcbond.openhc.platform.media.AudioStreamChoice
 import io.github.gcbond.openhc.platform.media.AudioUsage
 import io.github.gcbond.openhc.settings.AudioPreferences
 import io.github.gcbond.openhc.settings.PcmPhoneRecord
+import io.github.gcbond.openhc.startup.BootStart
 import java.text.DateFormat
 import java.util.Date
 
@@ -58,6 +65,31 @@ internal fun AudioSettingsSection() {
     var navigationStream by remember { mutableIntStateOf(prefs.navigationStream) }
     var mediaStream by remember { mutableIntStateOf(prefs.mediaStream) }
     var fallbacks by remember { mutableStateOf(prefs.pcmFallbacks().records.filter { it.useAac }) }
+    var micEnabled by remember { mutableStateOf(prefs.micEnabled) }
+    var micDeclareProfile by remember { mutableStateOf(prefs.micDeclareProfile) }
+    var micGranted by remember { mutableStateOf(MicPermission.granted(context)) }
+    // 录音权限申请：同意后复位；拒绝后下次再点提示会按系统是否还能弹框决定再申请还是去应用详情页。
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        micGranted = granted
+    }
+    val micSettingsPage = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        micGranted = MicPermission.granted(context)
+    }
+    val askMicPermission = {
+        if (MicPermission.granted(context)) {
+            micGranted = true
+        } else {
+            val activity = context as? Activity
+            val canAskAgain = activity != null &&
+                ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.RECORD_AUDIO)
+            if (prefs.micPermissionAsked && !canAskAgain) {
+                micSettingsPage.launch(BootStart.appDetailsIntent(context))
+            } else {
+                prefs.micPermissionAsked = true
+                micPermission.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+    }
 
     SettingsGroup(stringResource(R.string.settings_audio)) {
         SwitchRow(
@@ -125,6 +157,37 @@ internal fun AudioSettingsSection() {
                     }
                 }
             }
+        }
+        SwitchRow(
+            title = stringResource(R.string.settings_mic_enabled),
+            checked = micEnabled,
+            description = stringResource(R.string.settings_mic_hint),
+            note = if (micEnabled) {
+                stringResource(
+                    if (micGranted) R.string.settings_mic_permission_granted else R.string.settings_mic_permission_missing,
+                )
+            } else {
+                null
+            },
+            noteWarn = !micGranted,
+            onNoteClick = if (micEnabled && !micGranted) askMicPermission else null,
+        ) {
+            micEnabled = it
+            prefs.micEnabled = it
+            if (it && !micGranted) askMicPermission()
+        }
+        ChoiceRow(
+            title = stringResource(R.string.settings_mic_profile),
+            options = listOf(
+                stringResource(R.string.settings_mic_profile_pcm_short),
+                stringResource(R.string.settings_mic_profile_none_short),
+            ),
+            selected = if (micDeclareProfile) 0 else 1,
+            description = stringResource(R.string.settings_mic_profile_pcm) + "\n" +
+                stringResource(R.string.settings_mic_profile_none),
+        ) { index ->
+            micDeclareProfile = index == 0
+            prefs.micDeclareProfile = micDeclareProfile
         }
     }
 }

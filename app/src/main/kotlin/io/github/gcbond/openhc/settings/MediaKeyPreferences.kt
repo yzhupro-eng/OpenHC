@@ -4,37 +4,30 @@ import android.content.Context
 import androidx.core.content.edit
 
 /**
- * 方向盘、媒体键切歌的开关（单独一个 SharedPreferences 文件），默认开。改动在下一次连接时生效。任意线程可读写。
+ * 方向盘媒体键设置（单独一个 SharedPreferences 文件）。改动在下一次连接时生效。任意线程可读写。
  *
- * 开：投屏协商时声明按键（手机不选也不影响投屏），车机的媒体键转给手机。关：不声明，媒体键照车机原来的方式处理。
+ * 现在由 [nativeEasSource] 控制是否让 OpenHC 直接接车机 EAS 媒体源；旧的
+ * [KEY_ENABLED] 只用于升级时保留原总开关的开关状态。
  */
 class MediaKeyPreferences(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
-    var enabled: Boolean
+    /** 旧版本的总开关。只在没有新 EAS 开关值时作为迁移默认值，不再显示在设置页。 */
+    private val legacyEnabled: Boolean
         get() = prefs.getBoolean(KEY_ENABLED, true)
-        set(value) = prefs.edit { putBoolean(KEY_ENABLED, value) }
 
     /**
-     * 不播放音乐时也保留媒体按钮会话：默认关。开：连接期间一直保留会话，方控可以在没放歌时
-     * 启动手机音乐；关：沿用手册里的策略，只有 OpenHC 替手机拿着媒体焦点时才接管，避免抢车机收音机。
-     */
-    var keepSession: Boolean
-        get() = prefs.getBoolean(KEY_KEEP_SESSION, false)
-        set(value) = prefs.edit { putBoolean(KEY_KEEP_SESSION, value) }
-
-    /**
-     * OpenHC 自己注册到车机 EAS 媒体中心，作为车机方控的直接来源：默认关。
-     * 打开后需要关闭 EVCC 的媒体桥，避免两边同时抢当前媒体源。
+     * OpenHC 自己注册到车机 EAS 媒体中心，作为车机方控的直接来源。
+     * 新用户默认跟随旧总开关的默认值（开）；打开后需要关闭 EVCC 的媒体桥，
+     * 避免两边同时抢当前媒体源。
      */
     var nativeEasSource: Boolean
-        get() = prefs.getBoolean(KEY_NATIVE_EAS_SOURCE, false)
+        get() = prefs.getBoolean(KEY_NATIVE_EAS_SOURCE, legacyEnabled)
         set(value) = prefs.edit { putBoolean(KEY_NATIVE_EAS_SOURCE, value) }
 
     private companion object {
         const val FILE = "openhc-media-keys"
         const val KEY_ENABLED = "enabled"
-        const val KEY_KEEP_SESSION = "keep_session"
         const val KEY_NATIVE_EAS_SOURCE = "native_eas_source"
     }
 }

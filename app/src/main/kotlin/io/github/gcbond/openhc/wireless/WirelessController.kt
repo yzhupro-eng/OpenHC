@@ -590,7 +590,7 @@ class WirelessController(
                 trustStore = trustStore,
                 supportsUsb = true,
                 touchInput = true,
-                mediaKeyInput = MediaKeyPreferences(app).enabled,
+                mediaKeyInput = MediaKeyPreferences(app).nativeEasSource,
                 timeouts = WirelessNetworkPlan.timeouts(),
                 audio = audio,
                 mic = mic,
@@ -1117,7 +1117,11 @@ class WirelessController(
          */
         val audio: AudioOutput? = if (relayEnabled) null else AudioOutput(
             app, AUDIO_ID_BASE + id,
-            wireless = true,
+            wirelessCushionMillis = if (carHotspot != null && !WifiStatus.clientSearching(app)) {
+                AUDIO_CUSHION_NO_SCAN_MILLIS
+            } else {
+                AUDIO_CUSHION_SCANNING_MILLIS
+            },
             mediaFocusChanged = { held -> MediaKeys.mediaFocus(keys, held) },
         ) { change -> runner.submit { bridge.sendAudioFocus(change) } }
         /**
@@ -1541,6 +1545,10 @@ class WirelessController(
     }
 
     private companion object {
+        /** 无线声音垫底：车机 WiFi 扫描时投屏信道会停 0.1～0.3 秒；自带热点且 WiFi 没在扫描时少垫一些。 */
+        const val AUDIO_CUSHION_SCANNING_MILLIS = 300
+        const val AUDIO_CUSHION_NO_SCAN_MILLIS = 100
+
         /** 选了车机自带热点却没填名称密码。 */
         const val CAR_HOTSPOT_MISSING = "无线方式选了「车机自带热点」，但还没在设置里填热点名和密码"
 

@@ -2,6 +2,7 @@ package io.github.gcbond.openhc.platform.media
 
 import io.github.gcbond.openhc.core.hisight.HiSightInput
 import io.github.gcbond.openhc.platform.media.MediaKeyForwarder.Command
+import io.github.gcbond.openhc.platform.media.MediaKeyForwarder.Source
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -100,6 +101,55 @@ class MediaKeyForwarderTest {
         assertFalse(f.onKey(87, false, 0, 2).handled, "连接没了：抬起交还系统，手机那边由连接收尾时抬起")
         f.ready = true
         assertEquals(listOf("下87"), f.onKey(87, true, 0, 3).sent(), "重新连上后不补抬起")
+    }
+
+    @Test
+    fun samePhysicalPressFromEasAndMediaSessionIsForwardedOnce() {
+        val f = ready()
+        assertEquals(listOf("下85", "上85"), f.onCommand(Command.PLAY_PAUSE, Source.EAS, 1000).sent())
+        val down = f.onKey(85, down = true, repeatCount = 0, eventTime = 1001, source = Source.SESSION, now = 1001)
+        assertTrue(down.handled, "媒体会话这一份要吃掉")
+        assertEquals(emptyList(), down.sent(), "不能第二次转给手机")
+        val up = f.onKey(85, down = false, repeatCount = 0, eventTime = 1002, source = Source.SESSION, now = 1002)
+        assertTrue(up.handled)
+        assertEquals(emptyList(), up.sent(), "丢下的按下，抬起也不再转")
+    }
+
+    @Test
+    fun mediaButtonThenEasCommandWithinWindowIsIgnored() {
+        val f = ready()
+        assertEquals(listOf("下85"), f.onKey(85, true, 0, 2000, Source.SESSION, 2000).sent())
+        assertEquals(listOf("上85"), f.onKey(85, false, 0, 2001, Source.SESSION, 2001).sent())
+        val eas = f.onCommand(Command.PAUSE, Source.EAS, 2100)
+        assertTrue(eas.handled)
+        assertEquals(emptyList(), eas.sent(), "同一次方控按键不能又从 EAS 转一遍")
+    }
+
+    @Test
+    fun playPauseCodesAreDeduplicatedAsOneButton() {
+        val f = ready()
+        assertEquals(listOf("下127", "上127"), f.onCommand(Command.PAUSE, Source.EAS, 3000).sent())
+        val session = f.onKey(85, true, 0, 3050, Source.SESSION, 3050)
+        assertTrue(session.handled)
+        assertEquals(emptyList(), session.sent(), "播放/暂停(85) 和暂停(127) 是同一个物理键")
+    }
+
+    @Test
+    fun sameSourceQuickPressesAreNotDeduplicated() {
+        val f = ready()
+        assertEquals(listOf("下85", "上85"), f.onCommand(Command.PLAY_PAUSE, Source.EAS, 4000).sent())
+        assertEquals(listOf("下85", "上85"), f.onCommand(Command.PLAY_PAUSE, Source.EAS, 4050).sent())
+    }
+
+    @Test
+    fun otherButtonsAndExpiredWindowAreNotDeduplicated() {
+        val f = ready()
+        f.onCommand(Command.NEXT, Source.EAS, 5000)
+        assertEquals(listOf("下88"), f.onKey(88, true, 0, 5010, Source.SESSION, 5010).sent())
+        f.onKey(88, false, 0, 5011, Source.SESSION, 5011)
+        assertEquals(listOf("下85"), f.onKey(85, true, 0, 5012, Source.SESSION, 5012).sent())
+        f.onKey(85, false, 0, 5013, Source.SESSION, 5013)
+        assertEquals(listOf("下85"), f.onKey(85, true, 0, 5600, Source.SESSION, 5600).sent(), "超过 500 毫秒算新的一次按键")
     }
 
     @Test

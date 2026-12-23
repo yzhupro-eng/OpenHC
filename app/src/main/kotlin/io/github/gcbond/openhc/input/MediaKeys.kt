@@ -3,6 +3,7 @@ package io.github.gcbond.openhc.input
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.KeyEvent
 import io.github.gcbond.openhc.core.hisight.HiSightInput
 import io.github.gcbond.openhc.core.session.SessionAction
@@ -17,10 +18,10 @@ import io.github.gcbond.openhc.eas.EasMediaSource
  * 车机的方向盘、媒体键转给手机（全进程唯一；有线和无线同时只有一个连接）。日志标签 `OpenHC-Keys`。
  *
  * 两个入口共用一个 [MediaKeyForwarder]（配对按下抬起、去掉重复）：
- * - **前台窗口**：主界面先把按键交给 [onWindowKey]，是媒体键、又有能发键的连接就吃掉并转给手机；
- * - **媒体按钮会话**（[MediaKeySession]）：补本应用不在前台（例如回到车机桌面）的情况。默认只在「按键已就绪」
- *   且「我们替手机拿着媒体焦点」时存在；长期失去媒体焦点（车机收音机等）、手机放弃焦点、连接结束时关掉，
- *   方向盘键交还车机。「不播放音乐也保留媒体键」实验开关打开后，按键就绪期间一直保留会话。
+ * - **车机 EAS 媒体源**：方向盘方控经车机媒体中心直接回调 [onEasCommand]；
+ * - **前台窗口 / 媒体按钮会话**：主界面收到的按键交给 [onWindowKey]；本应用不在前台时，只在「按键已就绪」
+ *   且「我们替手机拿着媒体焦点」时建立会话，长期失去媒体焦点（车机收音机等）、手机放弃焦点、连接结束时关掉。
+ * 同一个物理按键可能从 EAS 和媒体按键两路各来一次，[MediaKeyForwarder] 在 500 毫秒内只转一次。
  *
  * 连接这边：手机选回了按键、接受了 PLAY 后调 [ready]，收尾时调 [gone]；音频焦点的变化经 [mediaFocus] 报进来
  * （可以早于 [ready]）。公开方法任意线程可调，状态都在主线程上改；[onWindowKey] 只在主线程上调。
@@ -42,7 +43,6 @@ object MediaKeys {
     private var appContext: Context? = null
     private var target: Target? = null
     private var session: MediaKeySession? = null
-    private var keepSession = false
 
     /** 这次连接可以发键了（手机选回了按键事件、接受了 PLAY）。 */
     fun ready(context: Context, target: Target) {
@@ -57,10 +57,9 @@ object MediaKeys {
             this.target = target
             target.keysReady = true
             forwarder.ready = true
-            keepSession = MediaKeyPreferences(app).keepSession
             Log.i(TAG, "按键已就绪（${target.label}）：方向盘、媒体键转给手机；替手机拿着媒体焦点：${yesNo(target.mediaFocus)}")
-            updateSession(if (keepSession) "按键就绪，常驻开关开" else "按键就绪")
-            if (MediaKeyPreferences(app).nativeEasSource) EasMediaSource.start(app)
+            updateSession("按键就绪")
+            if (MediaKeyPreferences(app).nativeEasSource) EasMediaSource.start(app, target.mediaFocus)
         }
     }
 
@@ -73,7 +72,6 @@ object MediaKeys {
             if (this.target !== target) return@post
             this.target = null
             forwarder.ready = false
-            keepSession = false
             Log.i(TAG, "按键停用（${target.label}）：连接结束，媒体键交还车机")
             updateSession("连接结束")
             EasMediaSource.stop()
@@ -87,9 +85,7 @@ object MediaKeys {
             target.mediaFocus = held
             if (this.target !== target) return@post
             Log.i(TAG, "替手机拿着媒体焦点：${yesNo(held)}（${target.label}）")
-            if (!held && keepSession) {
-                Log.i(TAG, "媒体焦点放掉了，但常驻开关保留媒体按钮会话")
-            }
+            EasMediaSource.setPlaying(held)
             updateSession(if (held) "拿到媒体焦点" else "媒体焦点放掉了")
         }
     }
@@ -151,7 +147,7 @@ object MediaKeys {
      */
     fun onEasCommand(command: MediaKeyForwarder.Command) {
         main.post {
-            val result = forwarder.onCommand(command)
+            val result = forwarder.onCommand(command, MediaKeyForwarder.Source.EAS, SystemClock.uptimeMillis())
             Log.i(
                 TAG,
                 "收到播放控制命令 ${MediaKeyForwarder.label(command.keyCode)}，来自车机 EAS 媒体源：${result.note}",
@@ -168,7 +164,14 @@ object MediaKeys {
             KeyEvent.ACTION_UP -> false
             else -> return false
         }
-        val result = forwarder.onKey(event.keyCode, down, event.repeatCount, event.eventTime)
+        val result = forwarder.onKey(
+            event.keyCode,
+            down,
+            event.repeatCount,
+            event.eventTime,
+            source,
+            SystemClock.uptimeMillis(),
+        )
         if (event.repeatCount == 0) {
             Log.i(
                 TAG,
@@ -196,7 +199,7 @@ object MediaKeys {
     /** 媒体按钮会话只在「按键就绪」且「替手机拿着媒体焦点」时存在。 */
     private fun updateSession(why: String) {
         val current = target
-        val want = current != null && current.keysReady && (current.mediaFocus || keepSession)
+        val want = current != null && current.keysReady && current.mediaFocus
         val open = session
         if (want && open == null) {
             val context = appContext ?: return
@@ -218,7 +221,7 @@ object MediaKeys {
         override fun onMediaKey(event: KeyEvent): Boolean = handle(event, MediaKeyForwarder.Source.SESSION)
 
         override fun onCommand(command: MediaKeyForwarder.Command) {
-            val result = forwarder.onCommand(command)
+            val result = forwarder.onCommand(command, MediaKeyForwarder.Source.SESSION, SystemClock.uptimeMillis())
             Log.i(TAG, "收到播放控制命令 ${MediaKeyForwarder.label(command.keyCode)}，来自媒体会话：${result.note}")
             deliver(result)
         }

@@ -21,8 +21,10 @@ import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 
 /**
- * 经车机本机的网络 ADB（127.0.0.1:5555，只连本机）以 shell 身份跑 [helper] 这个小程序。ADB 钥匙是本应用自己生成的
- * 2048 位 RSA，存在应用私有目录（不参与备份），几个功能共用一把；车主在车机上点过「允许」（勾一律允许）之后，后台使用不再弹框。
+ * 经车机本机的网络 ADB（只连本机回环，端口 5555）以 shell 身份跑 [helper] 这个小程序。先试 IPv6 的 ::1，
+ * 再试 IPv4 的 127.0.0.1：这台银河 L6 的 adbd 只监听 [::]:5555，从应用连 127.0.0.1:5555 会超时，
+ * 连 ::1:5555 才通。ADB 钥匙是本应用自己生成的 2048 位 RSA，存在应用私有目录（不参与备份），几个功能共用一把；
+ * 车主在车机上点过「允许」（勾一律允许）之后，后台使用不再弹框。
  *
  * 请求授权（[run] 的 ask 为真）：先连一次、把公钥发过去让车机弹框，这条连接留着；然后每 [APPROVAL_POLL_MS] 另开一条连接、
  * 只用签名试，通过了就在新连接上跑。有的车机点了允许之后原来那条连接一直不放行，要重新连才认（2026-11 实车）；
@@ -72,14 +74,17 @@ internal class LocalAdbRunner(context: Context, private val helper: AdbHelper, p
     }
 
     private fun open(): Socket? {
-        val socket = Socket()
-        return try {
-            socket.connect(InetSocketAddress(InetAddress.getByName(LOCALHOST), PORT), CONNECT_TIMEOUT_MS)
-            socket
-        } catch (e: IOException) {
-            socket.close()
-            null
+        for (host in LOOPBACK_ADDRESSES) {
+            val socket = Socket()
+            try {
+                socket.connect(InetSocketAddress(InetAddress.getByName(host), PORT), CONNECT_TIMEOUT_MS)
+                return socket
+            } catch (e: IOException) {
+                socket.close()
+            }
         }
+        Log.w(tag, "车机本机 ADB 连不上（试过 ${LOOPBACK_ADDRESSES.joinToString("、")}，端口 $PORT）")
+        return null
     }
 
     /** 在连好的 [socket] 上握手认证、跑小程序。不关 [socket]。 */
@@ -103,7 +108,8 @@ internal class LocalAdbRunner(context: Context, private val helper: AdbHelper, p
         }
 
     private companion object {
-        const val LOCALHOST = "127.0.0.1"
+        /** 先 IPv6 回环（这台车 adbd 只监听 IPv6），再 IPv4 回环，兼容只开 IPv4 的车机。 */
+        val LOOPBACK_ADDRESSES = listOf("::1", "127.0.0.1")
         const val PORT = 5555
         const val CONNECT_TIMEOUT_MS = 2_000
         const val HANDSHAKE_TIMEOUT_MS = 8_000

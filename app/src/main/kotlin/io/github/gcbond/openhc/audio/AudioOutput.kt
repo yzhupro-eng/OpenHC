@@ -44,8 +44,11 @@ import java.util.EnumMap
 internal class AudioOutput(
     context: Context,
     private val attemptId: Int,
-    /** 无线连接：音乐和导航多垫 [WIRELESS_CUSHION_MILLIS]（[AudioTuning.withCushion]），电话、提示与语音、铃声不垫。 */
-    private val wireless: Boolean = false,
+    /**
+     * 无线声音垫底（毫秒）：车机 WiFi 在扫描时多垫 300ms（车机扫 WiFi 会离开投屏信道 0.1～0.3 秒），
+     * 车机自带热点且车机 WiFi 没在扫描时只垫 100ms；有线为 0。电话、提示与语音、铃声不垫。
+     */
+    private val wirelessCushionMillis: Int = 0,
     /** 我们是不是在替手机拿着媒体焦点，变化时在焦点线程上回调（媒体按钮会话跟着它建和关）。 */
     private val mediaFocusChanged: (Boolean) -> Unit = {},
     /** 把车机的焦点变化告诉手机（实现方投到协议线程上发）。 */
@@ -63,7 +66,7 @@ internal class AudioOutput(
      * 无线链路抖动比这大，缓冲薄到 80ms 会频繁欠载、重新起播，听起来声音抢在画面前面，
      * 而且欠载重建会占着低延迟输出路径，和视频解码抢 CPU，画面跟着卡。
      *
-     * 也不能用纯音乐的厚缓冲（无线还要再多垫 [WIRELESS_CUSHION_MILLIS]）：总延迟接近一秒，
+     * 也不能用纯音乐的厚缓冲（无线还要再多垫最多 300ms）：总延迟接近一秒，
      * 就是音画不同步。这里取中间值，并且**不申请低延迟输出**，让系统用普通缓冲，抗抖动更稳。
      *
      * 数值沿用 android4 分支实测调出来的一套（那边在安卓 5.1 车机上验证过）。
@@ -445,10 +448,10 @@ internal class AudioOutput(
         // 播视频时音乐用专门的中等厚度参数（[videoTuning]）：默认那套太薄会欠载抢拍，
         // 纯音乐那套太厚又差一秒。纯听音乐时照旧，无线再多垫一点。
         val videoThin = videoActive && usage == AudioUsage.MEDIA
-        val cushioned = wireless && !videoThin && (usage == AudioUsage.MEDIA || usage == AudioUsage.NAVIGATION)
+        val cushioned = wirelessCushionMillis > 0 && !videoThin && (usage == AudioUsage.MEDIA || usage == AudioUsage.NAVIGATION)
         val chosen = when {
             videoThin -> videoTuning
-            cushioned -> tuning.withCushion(WIRELESS_CUSHION_MILLIS)
+            cushioned -> tuning.withCushion(wirelessCushionMillis)
             else -> tuning
         }
         stream.player = AudioPlayer(format, stream, chosen, usage)
@@ -486,9 +489,6 @@ internal class AudioOutput(
         /** 每一路每这么多包记一行统计（媒体 AAC 约 10 秒）。 */
         const val STATS_EVERY = 500L
 
-
-        /** 无线时音乐和导航多攒的毫秒数：车机扫描 WiFi 时投屏信道一次停 0.1～0.3 秒，留点余量。 */
-        const val WIRELESS_CUSHION_MILLIS = 300
 
         /** 控制连接上的声音这么久之内收到过，就算还在放。 */
         private const val CONTROL_AUDIO_ACTIVE_MS = 1_500L
