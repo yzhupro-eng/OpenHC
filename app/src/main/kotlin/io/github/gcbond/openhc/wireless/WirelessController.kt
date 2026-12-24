@@ -1,5 +1,6 @@
 package io.github.gcbond.openhc.wireless
 
+import io.github.gcbond.openhc.diagnostics.VideoReceiveProbe
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.content.BroadcastReceiver
@@ -1211,6 +1212,9 @@ class WirelessController(
                 controlWritten = FirstMoveProbe::written,
                 writeObserver = { channel, nanos ->
                     if (channel == SessionChannel.REMOTE_CONTROL) TouchLatencyProbe.onSocketWrite(nanos)
+                },
+                readWaitObserver = { channel, nanos ->
+                    if (channel == SessionChannel.VIDEO) VideoReceiveProbe.record(nanos)
                 },
             ),
         )

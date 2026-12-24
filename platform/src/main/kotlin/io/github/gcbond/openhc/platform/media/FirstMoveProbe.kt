@@ -54,27 +54,35 @@ internal class MoveTrace(private val report: (String) -> Unit) {
         var pts = -1L
         var decoded = 0L
     }
+    private val active = ArrayList<Sample>()
+    /** 最新一次触摸，正在等下一帧到达。 */
+    private var waitingArrival: Sample? = null
     private var serial = 0L
-    private var current: Sample? = null
 
     @Synchronized fun start(input: Any, ns: Long, held: Long, dispatch: Long, distance: Int, history: Int, skipped: Int) {
-        current?.let { finish(it, "superseded") }
-        current = Sample(++serial, input, ns,
+        // 上一次触摸还没等到「下一帧」就来了新手势：这一条只能记 superseded。
+        // 已经拿到那一帧的样本留在 active 里等 decode/render 回调，不能因为新手势就丢掉；
+        // 444 的 22 条样本都是这样被下一手势顶掉，后来永远匹配不到渲染。
+        waitingArrival?.let { finish(it, "superseded") }
+        val sample = Sample(++serial, input, ns,
             "heldMs=$held dispatchMs=$dispatch distancePx=$distance history=$history skipped=$skipped")
+        active += sample
+        waitingArrival = sample
+        if (active.size > MAX_ACTIVE) finish(active.first(), "superseded")
     }
 
     @Synchronized fun task(input: Any, queued: Long, ns: Long) {
-        val s = current ?: return
+        val s = waitingArrival ?: return
         if (s.input === input) { s.queue = queued; s.task = ns }
     }
 
     @Synchronized fun prepared(input: Any, write: Any) {
-        val s = current ?: return
+        val s = waitingArrival ?: return
         if (s.input === input) s.write = write
     }
 
     @Synchronized fun written(write: Any, cost: Long, ns: Long) {
-        val s = current ?: return
+        val s = waitingArrival ?: return
         if (s.write !== write) return
         s.write = null
         s.cost = cost
@@ -82,40 +90,48 @@ internal class MoveTrace(private val report: (String) -> Unit) {
     }
 
     @Synchronized fun arrival(decoder: Any, seq: Long, ns: Long) {
-        val s = current ?: return
+        val s = waitingArrival ?: return
         if (s.written == 0L || ns < s.written || s.decoder != null) return
         s.decoder = decoder
         s.arrival = ns
         s.seq = seq
+        waitingArrival = null
     }
 
     @Synchronized fun feed(decoder: Any, seq: Long, pts: Long, ns: Long) {
-        val s = current ?: return
-        if (s.decoder !== decoder || s.seq != seq || s.feed != 0L) return
+        val s = active.firstOrNull { it.decoder === decoder && it.seq == seq && it.feed == 0L } ?: return
         s.pts = pts
         s.feed = ns
     }
 
     @Synchronized fun decoded(decoder: Any, pts: Long, ns: Long) {
-        val s = current ?: return
-        if (s.decoder === decoder && s.feed != 0L && s.pts == pts) s.decoded = ns
+        val s = active.firstOrNull { it.decoder === decoder && it.feed != 0L && it.pts == pts && it.decoded == 0L } ?: return
+        s.decoded = ns
     }
 
     @Synchronized fun render(decoder: Any, pts: Long, ns: Long) {
-        val s = current ?: return
-        if (s.decoder === decoder && s.decoded != 0L && s.pts == pts && ns >= s.decoded) finish(s, "render", ns)
+        val s = active.firstOrNull { it.decoder === decoder && it.decoded != 0L && it.pts == pts && ns >= it.decoded } ?: return
+        finish(s, "render", ns)
     }
 
     @Synchronized fun expire(ns: Long) {
-        current?.let { if (ns - it.start >= 2_000_000_000L) finish(it, "timeout") }
+        val copy = ArrayList(active)
+        for (s in copy) {
+            if (ns - s.start >= 2_000_000_000L) finish(s, "timeout")
+        }
     }
 
     private fun finish(s: Sample, status: String, render: Long = 0) {
-        current = null
+        active.remove(s)
+        if (waitingArrival === s) waitingArrival = null
         fun us(a: Long, b: Long) = if (a != 0L && b >= a) (b - a) / 1000 else -1L
         report("id=${s.id} $status ${s.info} mapUs=${us(s.start,s.queue)} waitUs=${us(s.queue,s.task)} " +
             "taskToWriteUs=${us(s.task,s.written)} writeUs=${if (s.written == 0L) -1L else s.cost / 1000} " +
             "nextVideoUs=${us(s.written,s.arrival)} feedUs=${us(s.arrival,s.feed)} " +
             "decodeUs=${us(s.feed,s.decoded)} renderUs=${us(s.decoded,render)} appUs=${us(s.start,render)}")
+    }
+
+    private companion object {
+        const val MAX_ACTIVE = 16
     }
 }

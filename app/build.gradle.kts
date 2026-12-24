@@ -131,8 +131,9 @@ android {
         // 300ms 是当时为 WiFi 扫描停顿留的）；扫描/直连仍保留 300ms。视频/交互逻辑不变。
         // 443：投屏音乐放空恢复和迟到视频帧实验。
         // 444：单指起步分段诊断，不调整调度。
-        versionCode = 444
-        versionName = "0.3.34-android6-touchprobe"
+        // 445：P0 视频到达突发/长间隔、解码积压峰值、视频接收线程等待诊断；首动渲染回调可跨手势匹配。
+        versionCode = 445
+        versionName = "0.3.35-android6-videoprobe"
     }
 
     sourceSets {

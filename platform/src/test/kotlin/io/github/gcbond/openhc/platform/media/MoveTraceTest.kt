@@ -38,4 +38,26 @@ class MoveTraceTest {
         assertTrue(rows.last().contains("timeout"))
         assertTrue(rows.last().contains("appUs=-1"))
     }
+    @Test fun renderArrivingAfterNextGestureStillMatches() {
+        val rows = mutableListOf<String>()
+        val trace = MoveTrace { rows.add(it) }
+        val first = Any()
+        val second = Any()
+        val write = Any()
+        val decoder = Any()
+        trace.start(first, 1000, 1000, 8, 2, 1, 0)
+        trace.task(first, 1000, 1200)
+        trace.prepared(first, write)
+        trace.written(write, 100, 1300)
+        trace.arrival(decoder, 5, 2000)
+        trace.feed(decoder, 5, 50, 2200)
+        trace.start(second, 2500, 500, 8, 2, 1, 0)
+        // 第一条已经拿到第 5 帧，等解码/渲染；新手势不能把它丢掉。
+        trace.decoded(decoder, 50, 3000)
+        trace.render(decoder, 50, 5000)
+        assertEquals(1, rows.size)
+        assertTrue(rows.single().contains("id=1 render"))
+        assertTrue(rows.single().contains("renderUs=2"))
+    }
+
 }

@@ -212,4 +212,29 @@ class VideoStatsAndPolicyTest {
         assertEquals(3, VendorLowLatency.keys("c2.mtk.avc.decoder", true).size)
         assertEquals(emptyList(), VendorLowLatency.keys("c2.android.avc.decoder", true))
     }
+    @Test
+    fun arrivalBurstsLongGapsAndDecodePeakAreCounted() {
+        val counter = VideoStatsCounter()
+        counter.start(0)
+        repeat(4) { counter.onQueued(nowMs = 10L + it) }
+        // 手机每 10ms 一帧；到达间隔 10ms、再隔 120ms、再 5ms。
+        counter.onArrival(nowNs = 1_000_000_000, phonePtsUs = 0)
+        counter.onArrival(nowNs = 1_010_000_000, phonePtsUs = 10_000)
+        counter.onArrival(nowNs = 1_130_000_000, phonePtsUs = 20_000)
+        counter.onArrival(nowNs = 1_135_000_000, phonePtsUs = 30_000)
+        val stats = counter.snapshot(1000, 1920, 1080, "c2.test.avc.decoder", false)
+        assertEquals(120f, stats.maxArrivalGapMs, 0.01f)
+        assertEquals(1, stats.arrivalGap50Ms)
+        assertEquals(1, stats.arrivalGap100Ms)
+        assertEquals(0, stats.arrivalGap200Ms)
+        assertEquals(1, stats.arrivalBursts)
+        assertEquals(4, stats.maxPendingFrames)
+        val line = stats.toString().lines()[2]
+        assertTrue(line.startsWith("到达间隔 最长 120.0 ms"))
+        assertTrue(line.contains(">50ms 1"))
+        assertTrue(line.contains(">100ms 1"))
+        assertTrue(line.contains("突发<8ms 1"))
+        assertTrue(line.contains("解码积压峰值 4"))
+    }
+
 }

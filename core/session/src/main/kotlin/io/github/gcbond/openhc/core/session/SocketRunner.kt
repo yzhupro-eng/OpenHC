@@ -61,6 +61,8 @@ class SocketRunner(
         val writeObserver: (SessionChannel, Long) -> Unit = { _, _ -> },
         /** 只在回控成功写入后回传原任务引用，用于关联首个 MOVE。 */
         val controlWritten: (SessionAction.Write, Long) -> Unit = { _, _ -> },
+        /** socket read 返回后，到协议线程开始处理这段数据的等待（通道、纳秒）。诊断用，默认空实现。 */
+        val readWaitObserver: (SessionChannel, Long) -> Unit = { _, _ -> },
     ) {
         init {
             require(connectTimeoutMillis > 0) { "connectTimeoutMillis 必须为正" }
@@ -74,8 +76,22 @@ class SocketRunner(
     private sealed class Input {
         class Accepted(val id: Int, val remoteHost: String) : Input()
         class Connected(val id: Int) : Input()
-        class Data(val id: Int, val buffer: ByteArray, val length: Int, val pool: BufferPool) : Input()
-        class Datagram(val id: Int, val buffer: ByteArray, val length: Int, val pool: BufferPool) : Input()
+        class Data(
+            val id: Int,
+            val buffer: ByteArray,
+            val length: Int,
+            val pool: BufferPool,
+            val channel: SessionChannel,
+            val readAtNs: Long,
+        ) : Input()
+        class Datagram(
+            val id: Int,
+            val buffer: ByteArray,
+            val length: Int,
+            val pool: BufferPool,
+            val channel: SessionChannel,
+            val readAtNs: Long,
+        ) : Input()
         class Closed(val id: Int) : Input()
         class Failed(val id: Int, val message: String) : Input()
         class Task(val block: (Long) -> List<SessionOutput>) : Input()
@@ -129,7 +145,13 @@ class SocketRunner(
         override fun closeSocket() = closeQuietly(socket)
     }
 
-    private class UdpResource(id: Int, val socket: DatagramSocket, buffers: Int, size: Int) : Resource(id) {
+    private class UdpResource(
+        id: Int,
+        val socket: DatagramSocket,
+        buffers: Int,
+        size: Int,
+        val channel: SessionChannel,
+    ) : Resource(id) {
         val pool = BufferPool(buffers, size)
         override fun closeSocket() = closeQuietly(socket)
     }
@@ -267,6 +289,7 @@ class SocketRunner(
             is Input.Accepted -> execute(session.onAccepted(input.id, input.remoteHost, now()))
             is Input.Connected -> execute(session.onConnected(input.id, now()))
             is Input.Data -> {
+                options.readWaitObserver(input.channel, System.nanoTime() - input.readAtNs)
                 val outputs = try {
                     session.onData(input.id, input.buffer, 0, input.length, now())
                 } finally {
@@ -275,6 +298,7 @@ class SocketRunner(
                 execute(outputs)
             }
             is Input.Datagram -> {
+                options.readWaitObserver(input.channel, System.nanoTime() - input.readAtNs)
                 val outputs = try {
                     session.onDatagram(input.id, input.buffer, 0, input.length, now())
                 } finally {
@@ -408,7 +432,7 @@ class SocketRunner(
             immediate.add { session.onIoError(action.id, message, now()) }
             return
         }
-        val udp = UdpResource(action.id, socket, options.buffersPerConnection, options.readBufferBytes)
+        val udp = UdpResource(action.id, socket, options.buffersPerConnection, options.readBufferBytes, action.channel)
         val thread = newThread(action.channel, action.id) { udpLoop(udp) }
         if (!register(udp, thread)) {
             closeQuietly(socket)
@@ -426,7 +450,7 @@ class SocketRunner(
             immediate.add { session.onIoError(action.id, message, now()) }
             return
         }
-        val udp = UdpResource(action.id, socket, options.buffersPerConnection, options.readBufferBytes)
+        val udp = UdpResource(action.id, socket, options.buffersPerConnection, options.readBufferBytes, action.channel)
         val thread = newThread(action.channel, action.id) { udpLoop(udp) }
         if (!register(udp, thread)) {
             closeQuietly(socket)
@@ -580,7 +604,7 @@ class SocketRunner(
                 connection.pool.give(buffer)
                 continue
             }
-            post(Input.Data(connection.id, buffer, n, connection.pool))
+            post(Input.Data(connection.id, buffer, n, connection.pool, connection.channel, System.nanoTime()))
         }
     }
 
@@ -595,7 +619,7 @@ class SocketRunner(
                 if (!udp.closed.get()) post(Input.Failed(udp.id, "收 UDP 失败：${describe(e)}"))
                 return
             }
-            post(Input.Datagram(udp.id, buffer, packet.length, udp.pool))
+            post(Input.Datagram(udp.id, buffer, packet.length, udp.pool, udp.channel, System.nanoTime()))
         }
     }
 

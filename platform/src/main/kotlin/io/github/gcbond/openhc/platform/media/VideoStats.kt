@@ -74,8 +74,18 @@ class VideoStats(
     /** 本窗口手机时间戳间隔的最小、最大值（毫秒），没有为 -1。 */
     val minPhoneIntervalMs: Float = -1f,
     val maxPhoneIntervalMs: Float = -1f,
+    /** 本窗口视频帧到达间隔的最大值（毫秒，只算手机时间戳有效的相邻帧）；没有为 -1。 */
+    val maxArrivalGapMs: Float = -1f,
+    /** 到达间隔超过 50/100/200 毫秒的次数（只算手机时间戳间隔不超过 100 毫秒的相邻帧）。 */
+    val arrivalGap50Ms: Int = 0,
+    val arrivalGap100Ms: Int = 0,
+    val arrivalGap200Ms: Int = 0,
+    /** 本窗口到达间隔不足 8 毫秒的次数（相邻帧挤在一起，说明前面有队列释放或突发）。 */
+    val arrivalBursts: Int = 0,
+    /** 本窗口解码器已收下、还没出帧的最大积压帧数。 */
+    val maxPendingFrames: Int = 0,
 ) {
-    /** 两行：第一行是解码与上屏，第二行是上屏节拍和到达抖动。 */
+    /** 三行：解码与上屏、上屏节拍与抖动、到达间隔与解码积压峰值。 */
     override fun toString(): String = String.format(
         Locale.ROOT,
         "输入 %.1f 解码 %.1f 上屏 %s 丢 %d（累计 %d）延迟 均 %s 最大 %s ms 积压 %d%s%s %dx%d %s%s",
@@ -93,7 +103,17 @@ class VideoStats(
         height,
         codecName ?: "无解码器",
         if (waitingForKeyFrame) " 等关键帧" else "",
-    ) + "\n" + pacingLine()
+    ) + "\n" + pacingLine() + "\n" + arrivalLine()
+
+    /** 例：`到达间隔 最长 23.4 ms，>50ms 0，>100ms 0，>200ms 0，突发<8ms 0；解码积压峰值 3`。 */
+    fun arrivalLine(): String = buildString {
+        append("到达间隔 最长 ").append(ms(maxArrivalGapMs)).append(" ms")
+        if (arrivalGap50Ms > 0) append("，>50ms ").append(arrivalGap50Ms)
+        if (arrivalGap100Ms > 0) append("，>100ms ").append(arrivalGap100Ms)
+        if (arrivalGap200Ms > 0) append("，>200ms ").append(arrivalGap200Ms)
+        if (arrivalBursts > 0) append("，突发<8ms ").append(arrivalBursts)
+        append("；解码积压峰值 ").append(maxPendingFrames)
+    }
 
     /** 例：`上屏节拍 开（刷新 16.67 ms）：两帧同刷新 12 顺延 14 顶替 0；出帧到合成 均 11.2 最大 24.9 ms，节拍多等 均 3.9 ms；…` */
     fun pacingLine(): String = buildString {
@@ -158,6 +178,12 @@ internal class VideoStatsCounter {
     private var jitterSamples = 0
     private var phoneMinNs = Long.MAX_VALUE
     private var phoneMaxNs = -1L
+    private var maxArrivalGapNs = -1L
+    private var arrivalGap50 = 0
+    private var arrivalGap100 = 0
+    private var arrivalGap200 = 0
+    private var arrivalBursts = 0
+    private var maxPending = 0
 
     /**
      * 卡死判断的计时起点：上次出帧以后第一次送帧的时间（这之后一直没出帧）。不用上次出帧的时间：
@@ -193,6 +219,7 @@ internal class VideoStatsCounter {
     @Synchronized
     fun onQueued(nowMs: Long) {
         pending++
+        if (pending > maxPending) maxPending = pending
         countInput(nowMs)
     }
 
@@ -248,7 +275,18 @@ internal class VideoStatsCounter {
         if (previousArrival == NONE || previousPts < 0 || phonePtsUs < 0) return
         val phoneNs = (phonePtsUs - previousPts) * 1000
         if (phoneNs <= 0 || phoneNs > MAX_PAIR_INTERVAL_NS) return
-        val jitter = abs(nowNs - previousArrival - phoneNs)
+        val arrivalNs = nowNs - previousArrival
+        if (arrivalNs > 0) {
+            if (arrivalNs > maxArrivalGapNs) maxArrivalGapNs = arrivalNs
+            // 手机自己停了很久（画面不动）不算网络抖动；只统计手机仍在发帧的相邻对。
+            if (phoneNs <= 100_000_000L) {
+                if (arrivalNs > 50_000_000L) arrivalGap50++
+                if (arrivalNs > 100_000_000L) arrivalGap100++
+                if (arrivalNs > 200_000_000L) arrivalGap200++
+                if (arrivalNs < 8_000_000L) arrivalBursts++
+            }
+        }
+        val jitter = abs(arrivalNs - phoneNs)
         jitterSumNs += jitter
         jitterSamples++
         if (jitter > jitterMaxNs) jitterMaxNs = jitter
@@ -281,6 +319,7 @@ internal class VideoStatsCounter {
     @Synchronized
     fun onDecoderReset(nowMs: Long) {
         pending = 0
+        maxPending = 0
         inputsSinceOutput = 0
         outputWaitStartMs = nowMs
     }
@@ -331,6 +370,12 @@ internal class VideoStatsCounter {
             maxArrivalJitterMs = if (jitterSamples > 0) jitterMaxNs / 1e6f else -1f,
             minPhoneIntervalMs = if (jitterSamples > 0) phoneMinNs / 1e6f else -1f,
             maxPhoneIntervalMs = if (jitterSamples > 0) phoneMaxNs / 1e6f else -1f,
+            maxArrivalGapMs = if (maxArrivalGapNs >= 0) maxArrivalGapNs / 1e6f else -1f,
+            arrivalGap50Ms = arrivalGap50,
+            arrivalGap100Ms = arrivalGap100,
+            arrivalGap200Ms = arrivalGap200,
+            arrivalBursts = arrivalBursts,
+            maxPendingFrames = maxPending,
         )
         windowStartMs = nowMs
         input = 0
@@ -354,6 +399,12 @@ internal class VideoStatsCounter {
         jitterSamples = 0
         phoneMinNs = Long.MAX_VALUE
         phoneMaxNs = -1
+        maxArrivalGapNs = -1
+        arrivalGap50 = 0
+        arrivalGap100 = 0
+        arrivalGap200 = 0
+        arrivalBursts = 0
+        maxPending = pending
         return stats
     }
 

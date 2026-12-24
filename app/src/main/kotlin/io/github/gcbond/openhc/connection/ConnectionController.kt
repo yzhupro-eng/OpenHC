@@ -1,5 +1,6 @@
 package io.github.gcbond.openhc.connection
 
+import io.github.gcbond.openhc.diagnostics.VideoReceiveProbe
 import android.content.Context
 import android.content.Intent
 import android.hardware.usb.UsbManager
@@ -528,6 +529,9 @@ class ConnectionController(context: Context) {
                 log = { Log.i(TAG_SESSION, "[$id] $it") },
                 writeObserver = { channel, nanos ->
                     if (channel == SessionChannel.REMOTE_CONTROL) TouchLatencyProbe.onSocketWrite(nanos)
+                },
+                readWaitObserver = { channel, nanos ->
+                    if (channel == SessionChannel.VIDEO) VideoReceiveProbe.record(nanos)
                 },
             ),
         )
