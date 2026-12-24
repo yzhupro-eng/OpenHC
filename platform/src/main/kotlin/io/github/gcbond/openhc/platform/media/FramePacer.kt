@@ -132,6 +132,13 @@ internal class FramePacer(
     }
 
     /** 队首那一帧到点了（或者要提前送掉）：出队，调用方随即把它送显。 */
+    /** 新帧到达时旧帧已错过计划取帧点。深缓冲、无有效时钟或多帧在排队时保持原策略。 */
+    fun discardMissedForNewFrame(nowNs: Long, grid: VsyncGrid): Boolean {
+        if (!dropLate || queued != 1 || !grid.isUsable(nowNs) || nowNs <= queuedSlotNs[0]) return false
+        reset()
+        return true
+    }
+
     fun onHeadDue(nowNs: Long, grid: VsyncGrid, deadlineNs: Long) {
         check(queued > 0) { "没有扣着的帧" }
         val planned = queuedSlotNs[0]

@@ -29,6 +29,7 @@ class AudioPlayer(
     private val listener: Listener = Listener { },
     val tuning: AudioTuning = AudioTuning(),
     val usage: AudioUsage = AudioUsage.MEDIA,
+    private val fastMediaRecovery: Boolean = false,
 ) : Closeable {
 
     enum class Encoding { PCM_16, AAC }
@@ -88,8 +89,8 @@ class AudioPlayer(
         }
 
         /** 输出放空，暂停并重新攒数据（手机暂停播放或数据断流）。[count] 是累计次数。 */
-        class Starved(val count: Int) : Event() {
-            override fun toString() = "缓冲放空，暂停并重新攒数据（累计 $count 次）"
+        class Starved(val count: Int, val thresholdMs: Long) : Event() {
+            override fun toString() = "缓冲放空，暂停并重新攒数据（累计 $count 次，恢复门槛 ${thresholdMs}ms）"
         }
 
         /** 放空之后重新攒够、又开始出声。 */
@@ -151,6 +152,9 @@ class AudioPlayer(
     private var pcm = ByteArray(PCM_SCRATCH)
     private val info = MediaCodec.BufferInfo()
     private var reportedDropped = 0L
+    private val meter = if (usage == AudioUsage.MEDIA && format.encoding == Encoding.PCM_16 && format.channels == 2)
+        StereoMeter(format.sampleRate * 5) else null
+
     private var appliedVolume = 1f
     private val timestamp = AudioTimestamp()
     private var latencyAt = 0L
@@ -368,6 +372,9 @@ class AudioPlayer(
             done += n
         }
         framesWritten += done / trackFrameBytes
+        meter?.accept(data, offset, done)?.let { stats ->
+            android.util.Log.i("OpenHC-PCM", "session=${t.audioSessionId} rate=$trackRate gain=$appliedVolume $stats")
+        }
     }
 
     /** 调用方要的音量变了（或刚建好音轨，[force]）就设到音轨上。 */
@@ -402,8 +409,12 @@ class AudioPlayer(
         // flush 之后播放头归零，之后按 framesWritten 算积压要跟着重来。
         framesWritten = 0
         playing = false
-        queue.onStarved()
-        emit(Event.Starved(queue.starvations))
+        val minimum = if (fastMediaRecovery) {
+            AudioTuning.framesFor(format.sampleRate,
+                minOf(tuning.startMillis, 160) + tuning.extraDelayMillis + tuning.cushionMillis)
+        } else queue.startFrames
+        val threshold = queue.onStarved(minimum)
+        emit(Event.Starved(queue.starvations, threshold * 1000L / format.sampleRate))
     }
 
     private fun reportDrops() {

@@ -152,7 +152,10 @@ class ProjectionView @JvmOverloads constructor(
     // 触摸原样转给手机，本地没有点击动作，无障碍的 performClick 没有意义。
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        deliver(touchMapper.onMotionEvent(event))
+        deliver(touchMapper.onMotionEvent(event, probe = true))
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            postDelayed({ io.github.gcbond.openhc.platform.media.FirstMoveProbe.expire() }, 2100L)
+        }
         return true
     }
 

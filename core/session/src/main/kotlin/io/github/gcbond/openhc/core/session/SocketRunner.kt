@@ -59,6 +59,8 @@ class SocketRunner(
         val log: (String) -> Unit = {},
         /** 一次 TCP write 返回后的观察者（通道、耗时纳秒）；诊断用，默认空实现。 */
         val writeObserver: (SessionChannel, Long) -> Unit = { _, _ -> },
+        /** 只在回控成功写入后回传原任务引用，用于关联首个 MOVE。 */
+        val controlWritten: (SessionAction.Write, Long) -> Unit = { _, _ -> },
     ) {
         init {
             require(connectTimeoutMillis > 0) { "connectTimeoutMillis 必须为正" }
@@ -382,6 +384,9 @@ class SocketRunner(
         val startedNs = System.nanoTime()
         try {
             connection.socket.getOutputStream().write(action.bytes)
+            if (connection.channel == SessionChannel.REMOTE_CONTROL) {
+                options.controlWritten(action, System.nanoTime() - startedNs)
+            }
         } catch (e: IOException) {
             if (!connection.closed.get()) {
                 val message = "写 ${action.bytes.size} 字节失败：${describe(e)}"

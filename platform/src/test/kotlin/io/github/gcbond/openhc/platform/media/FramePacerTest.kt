@@ -17,6 +17,21 @@ class FramePacerTest {
     // ---------------------------------------------------------------- 单帧的决定
 
     @Test
+    fun onlyReplaceSingleMissedFrameWithNewArrival() {
+        val grid = gridWithSample()
+        for (normal in listOf(true, false)) {
+            val p = FramePacer(dropLate = normal)
+            p.onFrame(latch(20) - P / 3, grid, D, true)
+            assertEquals(FramePacer.HOLD, p.onFrame(latch(20) - P / 6, grid, D, true))
+            assertFalse(p.discardMissedForNewFrame(latch(21), grid))
+            assertFalse(p.discardMissedForNewFrame(latch(21) + 1, VsyncGrid()))
+            assertEquals(normal, p.discardMissedForNewFrame(latch(21) + 1, grid))
+            assertEquals(if (normal) 0 else 1, p.queued)
+            if (normal) assertEquals(FramePacer.SHOW_NOW, p.onFrame(latch(21) + 1, grid, D, true))
+        }
+    }
+
+    @Test
     fun evenFramesAreShownRightAwayWithoutExtraDelay() {
         val grid = gridWithSample()
         val pacer = FramePacer()

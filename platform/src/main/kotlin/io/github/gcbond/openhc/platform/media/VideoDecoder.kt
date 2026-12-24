@@ -309,10 +309,12 @@ class VideoDecoder @JvmOverloads constructor(
     private val thread = HandlerThread("OpenHC-VideoDecoder").also { it.start() }
     private val handler = Handler(thread.looper)
     private val codecCallback = CodecCallback()
-    private val renderListener = MediaCodec.OnFrameRenderedListener { c, _, _ ->
+    private val probeToken = Any()
+    private val renderListener = MediaCodec.OnFrameRenderedListener { c, pts, renderedNs ->
         if (c === codec && !outputOnPlaceholder) {
             stats.onRendered()
             TouchLatencyProbe.onFrameRendered()
+            FirstMoveProbe.render(probeToken, pts, renderedNs)
         }
     }
     private val holdTimeout = Runnable { onReplayHoldTimeout() }
@@ -415,12 +417,13 @@ class VideoDecoder @JvmOverloads constructor(
     fun queueAccessUnit(data: ByteArray, offset: Int, length: Int, streamPtsUs: Long = -1, afterGap: Boolean = false): Boolean {
         require(offset >= 0 && length >= 0 && offset + length <= data.size) { "范围非法" }
         if (closed) return false
+        val arrivalNs = System.nanoTime()
         lastArrivalMs = now()
         stats.onInput()
         scan.scan(data, offset, length)
         if (scan.sliceCount > 0) stats.onArrival(System.nanoTime(), streamPtsUs)
         return try {
-            lock.withLock { !closed && feedLocked(data, offset, length, streamPtsUs, afterGap) }
+            lock.withLock { !closed && feedLocked(data, offset, length, streamPtsUs, afterGap, arrivalNs) }
         } catch (e: RuntimeException) {
             Log.w(TAG, "送帧时出现意外异常，释放解码器", e)
             lock.withLock { if (!closed) teardownLocked(ResyncReason.DECODER_ERROR) }
@@ -458,7 +461,7 @@ class VideoDecoder @JvmOverloads constructor(
 
     // ---------------------------------------------------------------- 送帧
 
-    private fun feedLocked(data: ByteArray, offset: Int, length: Int, streamPtsUs: Long, afterGap: Boolean): Boolean {
+    private fun feedLocked(data: ByteArray, offset: Int, length: Int, streamPtsUs: Long, afterGap: Boolean, arrivalNs: Long): Boolean {
         // 断档后的第一帧不是关键帧就等关键帧（不释放解码器）。放在最前面：这一帧哪怕被下面的提前返回挡掉，也已经开始等了。
         if (afterGap && !scan.isSyncPoint) requireSyncLocked(ResyncReason.STREAM_GAP)
         if (scan.nalCount == 0) return drop(ResyncReason.BAD_STREAM)
@@ -526,6 +529,7 @@ class VideoDecoder @JvmOverloads constructor(
                     "到下一个关键帧之前，切回投屏画面时不能重放，只能等手机发新帧",
             )
         }
+        if (scan.sliceCount > 0) FirstMoveProbe.arrival(probeToken, cache.endSeq - 1, arrivalNs)
         pumpLocked()
         return true
     }
@@ -590,6 +594,7 @@ class VideoDecoder @JvmOverloads constructor(
             val ptsUs = if (!replay && streamTimestamps && streamPtsUs >= 0) streamPtsUs else nextPtsUs()
             // 先记下再送：出帧回调最早也在送进去之后。
             if (replay && !config) replays.onQueued(ptsUs, seq == cache.replayLastSeq)
+            if (!replay && !config) FirstMoveProbe.feed(probeToken, seq, ptsUs)
             c.queueInputBuffer(index, 0, length, ptsUs, if (config) MediaCodec.BUFFER_FLAG_CODEC_CONFIG else 0)
         } catch (e: RuntimeException) {
             Log.w(TAG, "送入解码器失败，换解码器", e)
@@ -729,12 +734,17 @@ class VideoDecoder @JvmOverloads constructor(
         lastShowNs = now
         requestVsync()
         val paced = framePacing
+        val missed = paced && pacer.discardMissedForNewFrame(now, vsyncGrid)
+        if (missed) {
+            handler.removeCallbacks(heldDue)
+            releaseNow(heldIndices[0], false)
+        }
         // 到点还没送的先送（定时器晚了）；刚把节拍关掉就全部送掉。顺序不乱。
         while (pacer.queued > 0 && (!paced || pacer.nextReleaseAtNs <= now)) releaseHead(now)
         when (pacer.onFrame(now, vsyncGrid, deadlineNs(), paced)) {
             FramePacer.SHOW_NOW -> {
                 releaseNow(index, true)
-                stats.onPacing(pacer.sameLatch, replaced = false, unpaced = false)
+                stats.onPacing(pacer.sameLatch, replaced = missed, unpaced = false)
                 stats.onShown(pacer.shownLatchNs - pacer.shownOutputNs, pacer.shownExtraNs)
             }
             FramePacer.HOLD -> {
@@ -1154,6 +1164,7 @@ class VideoDecoder @JvmOverloads constructor(
             val visible = !outputOnPlaceholder
             val kind = replays.classify(info.presentationTimeUs)
             handler.removeCallbacks(holdTimeout)
+            if (visible && kind == ReplayTracker.FRESH) FirstMoveProbe.decoded(probeToken, info.presentationTimeUs)
             val useSource = options.sourceTiming && codecDecodeOrder && kind == ReplayTracker.FRESH && visible
             if (useSource) {
                 // 源时间戳路径不使用 app 侧扣帧；先把可能还在的重放帧放掉，再交给 SurfaceFlinger 定时。

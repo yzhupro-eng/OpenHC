@@ -129,8 +129,10 @@ android {
         // 修好自动打开车机热点和投屏时暂停车机 WiFi 扫描；IPv4 保留回退。
         // 440（0.3.30）：车机自带热点且车机 WiFi 没在扫描时，无线声音垫底从 300ms 降到 100ms（诊断显示本车不扫描，
         // 300ms 是当时为 WiFi 扫描停顿留的）；扫描/直连仍保留 300ms。视频/交互逻辑不变。
-        versionCode = 440
-        versionName = "0.3.30-android6"
+        // 443：投屏音乐放空恢复和迟到视频帧实验。
+        // 444：单指起步分段诊断，不调整调度。
+        versionCode = 444
+        versionName = "0.3.34-android6-touchprobe"
     }
 
     sourceSets {

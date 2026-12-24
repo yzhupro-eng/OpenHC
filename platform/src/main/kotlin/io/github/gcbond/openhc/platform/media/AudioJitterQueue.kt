@@ -15,7 +15,7 @@ import kotlin.concurrent.withLock
  * - **积压（稳态削峰）**：每次取走一块后看队列，仍高于 [targetFrames] 且已经持续 [trimHoldMillis]，就从最旧的丢起，
  *   每次最多丢约 [trimStepFrames]（至少一块），两次之间至少隔 [trimSpacingMillis]，一点点压回目标，免得听起来
  *   断一大截。看取走之后的低点，正常的一进一出不会触发；
- * - **欠载**：播放线程发现输出快放空了调 [onStarved]，回到攒数据的状态，重新攒够 [startFrames] 再放。
+ * - **欠载**：播放线程发现输出快放空了调 [onStarved]，回到攒数据的状态，默认重新攒够 [startFrames] 再放。
  *   手机暂停播放、网络卡顿都会走到这里。
  *
  * 帧（frame）指一个采样时刻的全部声道。线程安全。时间取自 [clockNanos]（单调时钟，测试里可以换）。
@@ -40,6 +40,8 @@ class AudioJitterQueue(
     private var closed = false
     private var dropped = 0L
     private var starved = 0
+    private var threshold = startFrames
+    private var lastStarvationNs: Long? = null
     private var trimmed = 0L
     private var trims = 0
     private var startTrimmed = 0L
@@ -106,7 +108,7 @@ class AudioJitterQueue(
             }
             dropped += droppedNow
         }
-        if (!releasing && buffered >= startFrames) {
+        if (!releasing && buffered >= threshold) {
             releasing = true
             releasedAt = clockNanos()
         }
@@ -137,16 +139,23 @@ class AudioJitterQueue(
     }
 
     /** 输出放空了：停止往外放，重新攒够 [startFrames]。已经攒着的数据保留。 */
-    fun onStarved() {
-        lock.withLock {
-            if (!releasing) return
-            starved++
-            releasing = buffered >= startFrames
-            aboveSince = null
-        }
+    /** 单次中断允许提前恢复；30 秒内反复放空，恢复原起播余量。 */
+    fun onStarved(recoveryFrames: Int = startFrames): Int = lock.withLock {
+        require(recoveryFrames in 1..startFrames)
+        if (!releasing) return@withLock threshold
+        val now = clockNanos()
+        val last = lastStarvationNs
+        threshold = if (last != null && now - last < TimeUnit.SECONDS.toNanos(30)) {
+            startFrames
+        } else recoveryFrames
+        lastStarvationNs = now
+        starved++
+        releasing = buffered >= threshold
+        releasedAt = if (releasing) now else null
+        aboveSince = null
+        threshold
     }
 
-    /** 起播窗口里：高于目标就从最旧的丢起，丢到不低于目标为止（至少留一块）。只在持锁时调用。 */
     private fun trimStartBurst() {
         val since = releasedAt ?: return
         if (clockNanos() - since >= TimeUnit.MILLISECONDS.toNanos(startWindowMillis)) {

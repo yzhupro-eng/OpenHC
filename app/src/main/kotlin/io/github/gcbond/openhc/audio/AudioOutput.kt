@@ -454,7 +454,9 @@ internal class AudioOutput(
             cushioned -> tuning.withCushion(wirelessCushionMillis)
             else -> tuning
         }
-        stream.player = AudioPlayer(format, stream, chosen, usage)
+        stream.player = AudioPlayer(format, stream, chosen, usage,
+            fastMediaRecovery = videoThin && !chosen.lowLatency && encoding == AudioPlayer.Encoding.PCM_16,
+        )
         volumes[usage]?.let { stream.player.setVolume(it) }
         streams[laneKey] = stream
         Log.i(

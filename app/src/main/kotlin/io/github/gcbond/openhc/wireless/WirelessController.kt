@@ -30,6 +30,8 @@ import io.github.gcbond.openhc.core.hisight.AccessUnitSink
 import io.github.gcbond.openhc.core.hisight.HiSightInput
 import io.github.gcbond.openhc.core.nearby.BleAdvertisement
 import io.github.gcbond.openhc.core.session.SessionChannel
+import io.github.gcbond.openhc.core.session.SessionAction
+import io.github.gcbond.openhc.platform.media.FirstMoveProbe
 import io.github.gcbond.openhc.core.session.SessionEvent
 import io.github.gcbond.openhc.core.session.SocketRunner
 import io.github.gcbond.openhc.core.session.VideoParameters
@@ -427,12 +429,17 @@ class WirelessController(
         if (!current.inputReady) return
         val touchAtNs = if (input is HiSightInput.Touch) TouchLatencyProbe.onTouch() else 0L
         current.runner.submitPriority {
-            if (input is HiSightInput.Touch) TouchLatencyProbe.onProtocolTask(touchAtNs)
+            if (input is HiSightInput.Touch) {
+                FirstMoveProbe.task(input, touchAtNs)
+                TouchLatencyProbe.onProtocolTask(touchAtNs)
+            }
             val prepareStartedNs = System.nanoTime()
             try {
                 current.bridge.sendInput(input).also {
                     if (input is HiSightInput.Touch) {
                         TouchLatencyProbe.onProtocolPrepared(System.nanoTime() - prepareStartedNs)
+                        val write = it.firstOrNull { output -> output is SessionAction.Write }
+                        if (write != null) FirstMoveProbe.prepared(input, write)
                     }
                 }
             } catch (e: IllegalStateException) {
@@ -1201,6 +1208,7 @@ class WirelessController(
             SocketRunner.Options(
                 threadName = "OpenHC-Wireless-$id",
                 log = { Log.i(TAG, "[$id] 执行器：$it") },
+                controlWritten = FirstMoveProbe::written,
                 writeObserver = { channel, nanos ->
                     if (channel == SessionChannel.REMOTE_CONTROL) TouchLatencyProbe.onSocketWrite(nanos)
                 },

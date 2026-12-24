@@ -419,7 +419,7 @@ class SocketRunnerTest {
         val runner = runner(ScriptedSession())
         val blocked = CountDownLatch(1)
         val release = CountDownLatch(1)
-        val done = CountDownLatch(3)
+        val done = CountDownLatch(4) // 包括最先阻塞的任务，四项都完成后再核对顺序。
         val order = Collections.synchronizedList(ArrayList<String>())
         runner.submit {
             blocked.countDown()
