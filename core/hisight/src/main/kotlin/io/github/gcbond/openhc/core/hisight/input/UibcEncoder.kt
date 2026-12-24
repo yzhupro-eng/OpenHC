@@ -183,7 +183,11 @@ internal class UibcEncoder(
          * 手机没选源设备类型 7 时还能发的基础键（安卓键码）：返回 4、通话 5、挂断 6、方向与确认 19～23、音量 24～25、
          * 媒体 85～90（播放暂停、停止、下一首、上一首、快退、快进）、播放 126、暂停 127。
          */
-        val BASIC_KEY_CODES: Set<Int> = setOf(4, 5, 6, 19, 20, 21, 22, 23, 24, 25, 85, 86, 87, 88, 89, 90, 126, 127)
+        val BASIC_KEY_CODES: Set<Int> = setOf(
+            4, 5, 6, 19, 20, 21, 22, 23, 24, 25, 85, 86, 87, 88, 89, 90, 126, 127,
+            // 实验：车机语音键转手机语音助手；手机没选源设备类型 7 时也允许发。
+            79, 84, 219,
+        )
 
         private const val CATEGORY_GENERIC = 0
         private const val CATEGORY_VENDOR = 2

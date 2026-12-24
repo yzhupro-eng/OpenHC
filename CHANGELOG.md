@@ -1,5 +1,25 @@
 # 更新记录
 
+## 0.3.38-android6（448，语音键基础键测试）
+
+- UibcEncoder 基础键集合再允许 SEARCH(84)、HEADSETHOOK(79)，用于验证手机是否接受非 219 的语音入口。
+- CarVoiceKeyReceiver 支持测试广播 extra `test_keycode`，只影响显式 ADB 测试，车机真实语音键仍默认 219。
+
+## 0.3.37-android6（447，语音键基础键实验）
+
+- 手机当前没选源设备类型 7，UibcEncoder 拒绝任意键码；实验把 219 加入基础键集合，
+  仅用于验证 KEYCODE_VOICE_ASSIST 是否能唤起手机语音助手。若手机侧仍不认，需要走
+  HiCar 专用语音唤醒事件，而不是按键注入。
+
+## 0.3.36-android6（446，方向盘语音键实验）
+
+- 新增 CarVoiceKeyReceiver：监听车机 keyserver 的 `action_steering_wheel_controller_event`
+  （`type=4`，车机 short click 的 CarLink/HiCar 语音键广播），经现有 HiSight 回控通道
+  向手机发送 `KEYCODE_VOICE_ASSIST(219)` 的按下+抬起。
+- 车机自己的百度助手仍会收到另一个 `ECARX_KEY_RVOICEASSIST_EVENT` 广播并弹出；
+  本版不修改车机系统组件，只验证手机侧语音助手能否被 219 唤起。
+- 500ms 内同一语音键广播只转一次；没有连接/按键未就绪时不发送。
+
 ## 0.3.35-android6（445，视频链路诊断）
 
 - P0 视频到达：新增相邻帧到达最长间隔、>50/100/200ms 长间隔计数、突发（<8ms）计数，

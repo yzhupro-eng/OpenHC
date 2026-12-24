@@ -43,6 +43,8 @@ object MediaKeys {
     private var appContext: Context? = null
     private var target: Target? = null
     private var session: MediaKeySession? = null
+    /** 语音键短按会从车机广播来两次，500 毫秒内只转一次。 */
+    private var lastVoiceAt = 0L
 
     /** 这次连接可以发键了（手机选回了按键事件、接受了 PLAY）。 */
     fun ready(context: Context, target: Target) {
@@ -56,6 +58,7 @@ object MediaKeys {
             }
             this.target = target
             target.keysReady = true
+            lastVoiceAt = 0L
             forwarder.ready = true
             Log.i(TAG, "按键已就绪（${target.label}）：方向盘、媒体键转给手机；替手机拿着媒体焦点：${yesNo(target.mediaFocus)}")
             updateSession("按键就绪")
@@ -120,6 +123,30 @@ object MediaKeys {
         } catch (e: IllegalStateException) {
             Log.w(TAG, "（$label）$what 没发出：${e.message}")
             emptyList()
+        }
+    }
+
+    /**
+     * 车机方向盘语音键（短按）：车机 keyserver 发广播，OpenHC 收到后经回控通道向手机发
+     * KEYCODE_VOICE_ASSIST(219)，交给手机语音助手。按键本身不是 Linux input，也不会进前台窗口的 onKeyDown。
+     * 短按广播可能有重复，500ms 内只转一次。
+     */
+    fun voiceAssist(keyCode: Int = KEYCODE_VOICE_ASSIST) {
+        main.post {
+            val current = target
+            if (current == null || current.retired || !current.keysReady) {
+                Log.w(TAG, "语音键：没有正在连接且可发键的手机")
+                return@post
+            }
+            val now = SystemClock.uptimeMillis()
+            if (now - lastVoiceAt < VOICE_DEDUP_MS) {
+                Log.i(TAG, "语音键：${now - lastVoiceAt}ms 内重复广播，忽略")
+                return@post
+            }
+            lastVoiceAt = now
+            Log.i(TAG, "语音键：经${current.label}向手机发语音助手键(${keyCode})")
+            current.send(HiSightInput.Key(HiSightInput.Key.Action.DOWN, keyCode, 0))
+            current.send(HiSightInput.Key(HiSightInput.Key.Action.UP, keyCode, 0))
         }
     }
 
@@ -230,4 +257,8 @@ object MediaKeys {
     private fun yesNo(value: Boolean) = if (value) "是" else "否"
 
     private const val SESSION_TAG = "OpenHC"
+
+    /** Android KeyEvent.KEYCODE_VOICE_ASSIST。 */
+    private const val KEYCODE_VOICE_ASSIST = 219
+    private const val VOICE_DEDUP_MS = 500L
 }

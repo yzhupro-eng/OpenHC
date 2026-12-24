@@ -157,6 +157,15 @@
                 android:resource="@xml/usb_device_filter" />
         </activity-alias>
 
+        <!-- 方向盘语音键：车机 keyserver 发的 CarLink/HiCar 广播（type=4）。 -->
+        <receiver
+            android:name=".input.CarVoiceKeyReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="action_steering_wheel_controller_event" />
+            </intent-filter>
+        </receiver>
+
         <!-- 开机自动打开（设置里的开关启停它，默认停用）：开机广播只有系统能发。 -->
         <receiver
             android:name=".startup.BootStartReceiver"

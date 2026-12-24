@@ -132,8 +132,11 @@ android {
         // 443：投屏音乐放空恢复和迟到视频帧实验。
         // 444：单指起步分段诊断，不调整调度。
         // 445：P0 视频到达突发/长间隔、解码积压峰值、视频接收线程等待诊断；首动渲染回调可跨手势匹配。
-        versionCode = 445
-        versionName = "0.3.35-android6-videoprobe"
+        // 446：监听车机 CarLink/HiCar 方向盘语音键广播，向手机发 KEYCODE_VOICE_ASSIST 实验。
+        // 447：手机未选源设备类型 7 时也允许发 219，继续验证手机语音助手唤起。
+        // 448：允许基础键 SEARCH(84)/HEADSETHOOK(79)，显式广播可带 test_keycode 测试。
+        versionCode = 448
+        versionName = "0.3.38-android6-voicekeytest"
     }
 
     sourceSets {
